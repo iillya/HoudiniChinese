@@ -12,6 +12,7 @@
 #include <QtCore/QJsonObject>
 #include <QtCore/QJsonParseError>
 #include <QtCore/QString>
+#include <QtCore/QPointer>
 #include <QtGui/QPainter>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QFontMetricsF>
@@ -182,9 +183,19 @@ QString displayTranslation(const QString &text) {
 // ---------------------------------------------------------------------------
 // 可编辑输入控件检测：用户在输入框/文本框敲的内容不应被翻译（那是用户数据，
 // 不是 UI 标签）。QLineEdit / QSpinBox / 可编.?QComboBox / 非只.?QTextEdit.?// QPlainTextEdit 都属于这一类.?// ---------------------------------------------------------------------------
+// 只要某个可编辑输入框获得焦点（用户正在输入），就暂时停用翻译：有些输入
+// 控件绘制文本时 QPainter::device() 不是该控件（如离屏缓冲），单靠控件判断
+// 会漏，这里用焦点作兜底 —— 输入中不翻译。
+std::atomic<bool> g_editingActive{false};
+QPointer<QWidget> g_editingWidget;
+
 bool isEditableInputWidget(const QWidget *w) {
     if (!w)
         return false;
+    // 文本输入控件通用标志（QLineEdit/QTextEdit/自研输入框都会设），能覆盖
+    // Houdini 的自定义输入框。
+    if (w->testAttribute(Qt::WA_InputMethodEnabled))
+        return true;
     if (qobject_cast<const QLineEdit *>(w))
         return true;
     if (qobject_cast<const QAbstractSpinBox *>(w))
@@ -203,6 +214,27 @@ QString displayTranslationForDevice(QPaintDevice *dev, const QString &text) {
     QWidget *w = dev ? dynamic_cast<QWidget *>(dev) : nullptr;
     if (isEditableInputWidget(w))
         return {};
+    // 兜底：焦点在输入控件上且正在绘制的就是它的内容 → 跳过。只匹配输入控件
+    // 自身的文本，不会误伤其它标签。
+    if (QWidget *fw = QApplication::focusWidget()) {
+        if (fw != w && isEditableInputWidget(fw)) {
+            if (const auto *le = qobject_cast<const QLineEdit *>(fw)) {
+                if (le->text() == text) return {};
+            }
+            if (const auto *sp = qobject_cast<const QAbstractSpinBox *>(fw)) {
+                if (sp->text() == text) return {};
+            }
+            if (const auto *te = qobject_cast<const QTextEdit *>(fw)) {
+                if (!te->isReadOnly() && te->toPlainText() == text) return {};
+            }
+            if (const auto *pe = qobject_cast<const QPlainTextEdit *>(fw)) {
+                if (!pe->isReadOnly() && pe->toPlainText() == text) return {};
+            }
+            if (const auto *cb = qobject_cast<const QComboBox *>(fw)) {
+                if (cb->isEditable() && cb->currentText() == text) return {};
+            }
+        }
+    }
     return displayTranslation(text);
 }
 
@@ -979,6 +1011,90 @@ void installFontDeferHook() {
 
 // ---------------------------------------------------------------------------
 // 字体测量钩子安装：解.?Qt6 .?QFontMetrics 符号（Qt6 已移.?width）// .?horizontalAdvance 替代），再遍历模块替.?IAT 槽.?// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// 节点文字（真正入口）：网络编辑器文字经 RV_TextRender::addText / renderText
+// （libRV.dll 定义，libDM.dll 导入），接收 const char* 文本。在文本压进字体
+// 几何前替换成中文。本质与八猴 Font::CompiledString 同类 —— 节点文字的 hook 点。
+// ---------------------------------------------------------------------------
+std::string translateTextToUtf8(const char *text) {
+    if (!text || !*text)
+        return {};
+    const QString q = QString::fromUtf8(text);
+    const QString t = displayTranslation(q);
+    return t.isEmpty() ? std::string() : std::string(t.toUtf8());
+}
+
+using RVAddTextFn = void (*)(void *, const char *, void *, float, float, float,
+                             void *, float);
+using RVAddText2Fn = void (*)(void *, const char *, void *, float, float,
+                              void *, float);
+using RVRenderFn  = void (*)(void *, void *, const char *, float, float, float,
+                             void *, float, void *);
+RVAddTextFn g_rvAddText = nullptr;
+RVAddText2Fn g_rvAddText2 = nullptr;
+RVRenderFn  g_rvRender   = nullptr;
+
+void hookedRVAddText(void *self, const char *text, void *font, float a, float b,
+                     float c, void *color, float d) {
+    if (!g_rvAddText)
+        return;
+    { // 诊断：节点渲染文本命中次数
+        static int n = 0;
+        if (n < 40)
+            hookLog("RVADDTEXT[%d]: '%s'", ++n, text ? text : "");
+    }
+    const std::string tr = translateTextToUtf8(text);
+    g_rvAddText(self, tr.empty() ? text : tr.c_str(), font, a, b, c, color, d);
+}
+void hookedRVAddText2(void *self, const char *text, void *font, float a, float b,
+                      void *color, float d) {
+    if (!g_rvAddText2)
+        return;
+    const std::string tr = translateTextToUtf8(text);
+    g_rvAddText2(self, tr.empty() ? text : tr.c_str(), font, a, b, color, d);
+}
+void hookedRVRender(void *render, void *font, const char *text, float a, float b,
+                    float c, void *color, float d, void *rect) {
+    if (!g_rvRender)
+        return;
+    const std::string tr = translateTextToUtf8(text);
+    g_rvRender(render, font, tr.empty() ? text : tr.c_str(), a, b, c, color, d, rect);
+}
+
+void installNodeRenderTextHooks() {
+    HMODULE rv = GetModuleHandleW(L"libRV.dll");
+    if (!rv) {
+        hookLog("installNodeRenderTextHooks: libRV.dll not loaded");
+        return;
+    }
+    void *add = reinterpret_cast<void *>(GetProcAddress(rv,
+        "?addText@RV_TextRender@@QEAAXPEBDAEAVRE_Font@@MMMAEBVUT_Color@@M@Z"));
+    if (add) {
+        g_rvAddText = reinterpret_cast<RVAddTextFn>(add);
+        if (replaceImportAllModules(g_hookSlots, add,
+                                    reinterpret_cast<void *>(&hookedRVAddText)))
+            hookLog("installNodeRenderTextHooks: addText IAT patched");
+    }
+    void *add2 = reinterpret_cast<void *>(GetProcAddress(rv,
+        "?addText@RV_TextRender@@QEAAXPEBDAEAVRE_Font@@MMAEBVUT_Color@@M@Z"));
+    if (add2) {
+        g_rvAddText2 = reinterpret_cast<RVAddText2Fn>(add2);
+        if (replaceImportAllModules(g_hookSlots, add2,
+                                    reinterpret_cast<void *>(&hookedRVAddText2)))
+            hookLog("installNodeRenderTextHooks: addText2 IAT patched");
+    }
+    void *rnd = reinterpret_cast<void *>(GetProcAddress(rv,
+        "?renderText@RV_TextRender@@SAXPEAVRV_Render@@AEAVRE_Font@@PEBDMMMAEBVUT_Color@@MAEBV?$UT_Rect@VUT_DimRectImpl@@@@@Z"));
+    if (rnd) {
+        g_rvRender = reinterpret_cast<RVRenderFn>(rnd);
+        if (replaceImportAllModules(g_hookSlots, rnd,
+                                    reinterpret_cast<void *>(&hookedRVRender)))
+            hookLog("installNodeRenderTextHooks: renderText IAT patched");
+    }
+    hookLog("installNodeRenderTextHooks: addText=%p addText2=%p render=%p",
+            (void *)g_rvAddText, (void *)g_rvAddText2, (void *)g_rvRender);
+}
+
 std::vector<ImportHookSlot> g_fontHookSlots;
 
 bool isExecutableCodeAddr(const void *p) {
@@ -1086,6 +1202,21 @@ public:
     using QObject::QObject;
 bool eventFilter(QObject *object, QEvent *event) override {
         const QEvent::Type type = event->type();
+        if (type == QEvent::FocusIn) {
+            if (auto *widget = qobject_cast<QWidget *>(object)) {
+                if (isEditableInputWidget(widget)) {
+                    g_editingActive = true;
+                    g_editingWidget = widget;
+                }
+            }
+        } else if (type == QEvent::FocusOut) {
+            if (auto *widget = qobject_cast<QWidget *>(object)) {
+                if (g_editingWidget == widget) {
+                    g_editingActive = false;
+                    g_editingWidget = nullptr;
+                }
+            }
+        }
         if (type == QEvent::Show || type == QEvent::Polish ||
             type == QEvent::LayoutRequest || type == QEvent::ActionAdded) {
             if (auto *widget = qobject_cast<QWidget *>(object)) {
@@ -1176,6 +1307,8 @@ void runOnGuiThread(QApplication *app) {
     installFontDeferHook();
     hookLog("runOnGuiThread: installFontDeferHook returned");
 #endif
+    installNodeRenderTextHooks();
+    hookLog("runOnGuiThread: installNodeRenderTextHooks returned");
     installRefreshFilter();
 
     // 晚加载的 Houdini 插件/模块 DLL 只在「首扫时已加载」的模块上打钩子）    // 之后的会漏掉；SpeedTree 同款做法：每 2 秒重扫一次（幂等、便宜））    // 60 秒后停止，避免整场会话空转。确保后加载的界面也能翻译.?
@@ -1193,6 +1326,7 @@ void runOnGuiThread(QApplication *app) {
 #ifdef HAVE_HDK
             installFontDeferHook();
 #endif
+            installNodeRenderTextHooks();
         });
         timer->start();
         QTimer::singleShot(60000, app, [timer] { timer->stop(); });
