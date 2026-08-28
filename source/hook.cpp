@@ -1,0 +1,1238 @@
+// ---------------------------------------------------------------------------
+// Houdini 中文汉化 - 纯显示层翻译引擎
+// .?hook QPainter::drawText） 个重载），在绘制层把控件文本翻译成中文.?// 英文原文始终留在控件 text() / model .?DisplayRole 里，开关只是翻.?// 状.?+ 重绘，不改动任何数据。运行时从宿中Qt6 DLL 解析可用能力.?// 基于 Mari 纯显示层汉化框架移植，适配 Houdini Qt6.?// ---------------------------------------------------------------------------
+#include <QtCore/QCoreApplication>
+#include <QtCore/QAbstractEventDispatcher>
+#include <QtCore/QEvent>
+#include <QtCore/QTimer>
+#include <QtCore/QFile>
+#include <QtCore/QDir>
+#include <QtCore/QHash>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
+#include <QtCore/QJsonParseError>
+#include <QtCore/QString>
+#include <QtGui/QPainter>
+#include <QtGui/QFontMetrics>
+#include <QtGui/QFontMetricsF>
+#include <QtGui/QTextOption>
+#include <QtGui/QColor>
+#include <QtGui/QTextDocument>
+#include <QtGui/QStaticText>
+#include <QtGui/QTextItem>
+#include <QtWidgets/QApplication>
+#include <QtWidgets/QLayout>
+#include <QtWidgets/QWidget>
+#include <QtWidgets/QGraphicsSimpleTextItem>
+#include <QtWidgets/QGraphicsTextItem>
+#include <QtWidgets/QStyleOptionGraphicsItem>
+#include <QtWidgets/QLineEdit>
+#include <QtWidgets/QAbstractSpinBox>
+#include <QtWidgets/QComboBox>
+#include <QtWidgets/QTextEdit>
+#include <QtWidgets/QPlainTextEdit>
+
+#include <windows.h>
+#include <psapi.h>
+
+#include <cstdarg>
+#include <cstdio>
+#include <vector>
+#include <atomic>
+#include <utility>
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// 临时验证日志：记.?drawText 是否.?hook 到（命中次数 + 前若干文本）.?// 写到 %LOCALAPPDATA%\HoudiniChinese\hook_trace.log。仅用于覆盖率验证.?// ---------------------------------------------------------------------------
+void hookLog(const char* fmt, ...) {
+    const wchar_t* path = L"C:\\Users\\liuwenbo\\AppData\\Local\\HoudiniChinese\\hook_trace.log";
+    CreateDirectoryW(L"C:\\Users\\liuwenbo\\AppData\\Local\\HoudiniChinese", nullptr);
+    char line[512] = {};
+    va_list a; va_start(a, fmt); vsnprintf(line, sizeof(line) - 1, fmt, a); va_end(a);
+    line[sizeof(line) - 1] = '\0';
+    HANDLE f = CreateFileW(path, FILE_APPEND_DATA, 3, nullptr,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD w = 0;
+    WriteFile(f, line, (DWORD)strlen(line), &w, nullptr);
+    const char nl = '\n'; WriteFile(f, &nl, 1, &w, nullptr);
+    CloseHandle(f);
+}
+
+// 英文原文 -> 中文 （精确匹配）
+QHash<QString, QString> g_translations;
+std::atomic_bool g_enabled{true};
+bool g_hooksInstalled = false;
+std::atomic<int> g_drawCallCount{0};
+std::atomic<int> g_drawHitCount{0};
+HMODULE g_moduleHandle = nullptr;
+
+// ---------------------------------------------------------------------------
+// 词典加载：读.?DLL 同目.?translations/*_zh.json，合并词库.?// 格式：{ "translations": { "English": "中文", ... } }
+// ---------------------------------------------------------------------------
+bool loadTranslationsFromJson(const QString &path) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return false;
+    QJsonParseError error{};
+    const QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &error);
+    if (error.error != QJsonParseError::NoError || !doc.isObject())
+        return false;
+    const QJsonObject root = doc.object();
+    const QJsonValue trans = root.value(QLatin1String("translations"));
+    if (!trans.isObject())
+        return false;
+    const QJsonObject entries = trans.toObject();
+    bool any = false;
+    for (auto it = entries.begin(); it != entries.end(); ++it) {
+        if (!it.value().isString())
+            continue;
+        const QString key = it.key();
+        const QString value = it.value().toString();
+        if (key.isEmpty() || value.isEmpty())
+            continue;
+        g_translations.insert(key, value);
+        any = true;
+    }
+    return any;
+}
+
+bool containsCjk(const QString &text) {
+    for (QChar ch : text) {
+        const ushort uc = ch.unicode();
+        if ((uc >= 0x4E00 && uc <= 0x9FFF) ||
+            (uc >= 0x3400 && uc <= 0x4DBF) ||
+            (uc >= 0x3000 && uc <= 0x303F) ||
+            (uc >= 0xFF00 && uc <= 0xFFEF))
+            return true;
+    }
+    return false;
+}
+
+// 统一翻译查询：精.?-> 助记.?&)/状态后缀(*)还原.?
+QString lookupTranslation(const QString &text) {
+    const QString trimmed = text.trimmed();
+    if (trimmed.isEmpty() || containsCjk(trimmed))
+        return {};
+    auto exact = g_translations.constFind(trimmed);
+    if (exact != g_translations.constEnd())
+        return exact.value();
+    QString key = trimmed;
+    QString stateSuffix;
+    if (key.endsWith(QLatin1Char('*'))) {
+        key.chop(1);
+        key = key.trimmed();
+        stateSuffix = QStringLiteral("*");
+    }
+    if (key.contains(QLatin1Char('&')))
+        key.remove(QLatin1Char('&'));
+    auto found = g_translations.constFind(key);
+    if (found != g_translations.constEnd())
+        return found.value() + stateSuffix;
+    return {};
+}
+
+QString displayTranslation(const QString &text) {
+    // 覆盖率验证：统计 drawText 调用与命中.?
+    ++g_drawCallCount;
+    if (!g_enabled)
+        return {};
+    if (text.isEmpty())
+        return {};
+    const QString trimmed = text.trimmed();
+    if (trimmed.size() <= 1)
+        return {};
+    if (containsCjk(trimmed))
+        return {};
+    // ============================ 覆盖率验.?============================
+    // 临时：给 hook 到的可翻译英文文本加 "汉 " 前缀，用于验.?drawText
+    // 覆盖了多少界面文字。过滤纯数.?单位，避免刷屏。词典翻译接管后
+    // 应改.?lookupTranslation(text) 逻辑.?    // ====================================================================
+    // 廉价过滤：纯数.?单位几乎不可能是 UI 标签.?
+    {
+        bool allValue = true;
+        for (QChar ch : trimmed) {
+            if (ch.isDigit() || ch == QLatin1Char('.') || ch == QLatin1Char(',') ||
+                ch == QLatin1Char('%') || ch == QLatin1Char('-') ||
+                ch == QLatin1Char('+') || ch == QLatin1Char('e') ||
+                ch == QLatin1Char('E') || ch == QLatin1Char(' '))
+                continue;
+            allValue = false;
+            break;
+        }
+        if (allValue)
+            return {};
+    }
+    // 菜单栏文本带 & 助记符（.?"&File"），跳过前导 & 后再判首字母.?
+    QString head = trimmed;
+    while (head.startsWith(QLatin1Char('&')))
+        head.remove(0, 1);
+    if (trimmed.size() >= 2 && !head.isEmpty() && head.at(0).isLetter())
+    {
+        ++g_drawHitCount;
+        if (g_drawHitCount.load() <= 400)
+            hookLog("HIT[%d]: '%s'", g_drawHitCount.load(),
+                    trimmed.toUtf8().constData());
+        return QStringLiteral("汉 ") + trimmed;
+    }
+    return {};
+}
+
+// ---------------------------------------------------------------------------
+// 可编辑输入控件检测：用户在输入框/文本框敲的内容不应被翻译（那是用户数据，
+// 不是 UI 标签）。QLineEdit / QSpinBox / 可编.?QComboBox / 非只.?QTextEdit.?// QPlainTextEdit 都属于这一类.?// ---------------------------------------------------------------------------
+bool isEditableInputWidget(const QWidget *w) {
+    if (!w)
+        return false;
+    if (qobject_cast<const QLineEdit *>(w))
+        return true;
+    if (qobject_cast<const QAbstractSpinBox *>(w))
+        return true;
+    if (const auto *cb = qobject_cast<const QComboBox *>(w))
+        return cb->isEditable();
+    if (const auto *te = qobject_cast<const QTextEdit *>(w))
+        return !te->isReadOnly();
+    if (const auto *pe = qobject_cast<const QPlainTextEdit *>(w))
+        return !pe->isReadOnly();
+    return false;
+}
+
+// 带控件上下文的翻译：可编辑输入控件直接跳过（返回空），不翻译用户输入.?// 通过 QPainter::device()（QT6 .?widget()）动态取得正在绘制的控件.?
+QString displayTranslationForDevice(QPaintDevice *dev, const QString &text) {
+    QWidget *w = dev ? dynamic_cast<QWidget *>(dev) : nullptr;
+    if (isEditableInputWidget(w))
+        return {};
+    return displayTranslation(text);
+}
+
+// ---------------------------------------------------------------------------
+// QFontMetrics 测量钩子：布局用英文原文算 sizeHint，纯绘制层翻译后中文.?// 英文更宽，会截断/错位。这里在"测量"边界把文本翻译成中文，让 layout /
+// elide 看到的是中文宽度，界面布局才正确。翻译命中时额外加一个中文字.?// 的宽度余量，避免中文顶到边缘。基.?Mari 移植，适配 Qt6.?// ---------------------------------------------------------------------------
+typedef int (__cdecl *FmHAdv)(const QFontMetrics *, const QString &, int);
+typedef void *(__cdecl *FmBRectRaw)(const QFontMetrics *self, QRect *result,
+                                    const QString &text);
+typedef void *(__cdecl *FmBRectRectRaw)(const QFontMetrics *self, QRect *result,
+                                        const QRect &rect, int flags,
+                                        const QString &text, int tabstops,
+                                        int *tabarray);
+typedef void *(__cdecl *FmBRectXYWHRaw)(const QFontMetrics *self, QRect *result,
+                                        int x, int y, int w, int h, int flags,
+                                        const QString &text, int tabstops,
+                                        int *tabarray);
+typedef void *(__cdecl *FmSizeRaw)(const QFontMetrics *self, QSize *result,
+                                   int flags, const QString &text, int tabstops,
+                                   int *tabarray);
+typedef void *(__cdecl *FmTBRectRaw)(const QFontMetrics *self, QRect *result,
+                                     const QString &text);
+typedef void *(__cdecl *FmElideRaw)(const QFontMetrics *self, QString *result,
+                                    const QString &text, Qt::TextElideMode mode,
+                                    int width, int flags);
+
+typedef qreal (__cdecl *FmFHAdv)(const QFontMetricsF *, const QString &, int);
+typedef void *(__cdecl *FmFBRectRaw)(const QFontMetricsF *self, QRectF *result,
+                                     const QString &text);
+typedef void *(__cdecl *FmFBRectRectRaw)(const QFontMetricsF *self, QRectF *result,
+                                         const QRectF &rect, int flags,
+                                         const QString &text, int tabstops,
+                                         int *tabarray);
+typedef void *(__cdecl *FmFSizeRaw)(const QFontMetricsF *self, QSizeF *result,
+                                    int flags, const QString &text, int tabstops,
+                                    int *tabarray);
+typedef void *(__cdecl *FmFTBRectRaw)(const QFontMetricsF *self, QRectF *result,
+                                      const QString &text);
+typedef void *(__cdecl *FmFElideRaw)(const QFontMetricsF *self, QString *result,
+                                     const QString &text, Qt::TextElideMode mode,
+                                     qreal width, int flags);
+
+FmHAdv g_fmHAdv = nullptr;
+FmBRectRaw g_fmBRect = nullptr;
+FmBRectRectRaw g_fmBRectRect = nullptr;
+FmBRectXYWHRaw g_fmBRectXYWH = nullptr;
+FmSizeRaw g_fmSize = nullptr;
+FmTBRectRaw g_fmTBRect = nullptr;
+FmElideRaw g_fmElide = nullptr;
+FmFHAdv g_fmfHAdv = nullptr;
+FmFBRectRaw g_fmfBRect = nullptr;
+FmFBRectRectRaw g_fmfBRectRect = nullptr;
+FmFSizeRaw g_fmfSize = nullptr;
+FmFTBRectRaw g_fmfTBRect = nullptr;
+FmFElideRaw g_fmfElide = nullptr;
+bool g_fontHooksInstalled = false;
+bool g_fontMeasureReady = false;
+
+QString measureText(const QString &text) {
+    return displayTranslation(text);
+}
+
+int cjkPad(const QFontMetrics *fm) {
+    if (g_fmHAdv) {
+        const int w = g_fmHAdv(fm, QStringLiteral("中"), -1);
+        if (w > 0) return w;
+    }
+    return fm->height();
+}
+int cjkPadF(const QFontMetricsF *fm) {
+    if (g_fmfHAdv) {
+        const qreal w = g_fmfHAdv(fm, QStringLiteral("中"), -1);
+        if (w > 0) return (int)w;
+    }
+    return (int)fm->height();
+}
+
+int hookedFontHAdv(const QFontMetrics *fm, const QString &text, int len) {
+    QString t = text;
+    QString tr = measureText(text);
+    if (!tr.isEmpty()) t = tr;
+    if (len >= 0 && len > t.size()) len = static_cast<int>(t.size());
+    if (g_fmHAdv) return g_fmHAdv(fm, t, len) + (tr.isEmpty() ? 0 : cjkPad(fm));
+    return 0;
+}
+void *hookedFontBRect(const QFontMetrics *fm, QRect *result, const QString &text) {
+    QString t = text;
+    QString tr = measureText(text);
+    if (!tr.isEmpty()) t = tr;
+    if (g_fmBRect) g_fmBRect(fm, result, t);
+    if (!tr.isEmpty()) result->setWidth(result->width() + cjkPad(fm));
+    return result;
+}
+void *hookedFontBRectRect(const QFontMetrics *fm, QRect *result, const QRect &r,
+                          int flags, const QString &text, int tabstops,
+                          int *tabarray) {
+    QString t = text;
+    QString tr = measureText(text);
+    if (!tr.isEmpty()) t = tr;
+    if (g_fmBRectRect) g_fmBRectRect(fm, result, r, flags, t, tabstops, tabarray);
+    if (!tr.isEmpty()) result->setWidth(result->width() + cjkPad(fm));
+    return result;
+}
+void *hookedFontBRectXYWH(const QFontMetrics *fm, QRect *result, int x, int y,
+                          int w, int h, int flags, const QString &text,
+                          int tabstops, int *tabarray) {
+    QString t = text;
+    QString tr = measureText(text);
+    if (!tr.isEmpty()) t = tr;
+    if (g_fmBRectXYWH) g_fmBRectXYWH(fm, result, x, y, w, h, flags, t,
+                                     tabstops, tabarray);
+    if (!tr.isEmpty()) result->setWidth(result->width() + cjkPad(fm));
+    return result;
+}
+void *hookedFontSize(const QFontMetrics *fm, QSize *result, int flags,
+                     const QString &text, int tabstops, int *tabarray) {
+    QString t = text;
+    QString tr = measureText(text);
+    if (!tr.isEmpty()) t = tr;
+    if (g_fmSize) g_fmSize(fm, result, flags, t, tabstops, tabarray);
+    if (!tr.isEmpty()) result->setWidth(result->width() + cjkPad(fm));
+    return result;
+}
+void *hookedFontTBRect(const QFontMetrics *fm, QRect *result, const QString &text) {
+    QString t = text;
+    QString tr = measureText(text);
+    if (!tr.isEmpty()) t = tr;
+    if (g_fmTBRect) g_fmTBRect(fm, result, t);
+    if (!tr.isEmpty()) result->setWidth(result->width() + cjkPad(fm));
+    return result;
+}
+void *hookedFontElide(const QFontMetrics *fm, QString *result, const QString &text,
+                      Qt::TextElideMode mode, int width, int flags) {
+    QString t = text;
+    QString tr = measureText(text);
+    if (!tr.isEmpty()) t = tr;
+    if (g_fmElide) g_fmElide(fm, result, t, mode, width, flags);
+    else *result = t;
+    return result;
+}
+
+qreal hookedFontFHAdv(const QFontMetricsF *fm, const QString &text, int len) {
+    QString t = text;
+    QString tr = measureText(text);
+    if (!tr.isEmpty()) t = tr;
+    if (len >= 0 && len > t.size()) len = static_cast<int>(t.size());
+    if (g_fmfHAdv) return g_fmfHAdv(fm, t, len) + (tr.isEmpty() ? 0 : cjkPadF(fm));
+    return 0;
+}
+void *hookedFontFBRect(const QFontMetricsF *fm, QRectF *result, const QString &text) {
+    QString t = text;
+    QString tr = measureText(text);
+    if (!tr.isEmpty()) t = tr;
+    if (g_fmfBRect) g_fmfBRect(fm, result, t);
+    if (!tr.isEmpty()) result->setWidth(result->width() + cjkPadF(fm));
+    return result;
+}
+void *hookedFontFBRectRect(const QFontMetricsF *fm, QRectF *result, const QRectF &r,
+                           int flags, const QString &text, int tabstops,
+                           int *tabarray) {
+    QString t = text;
+    QString tr = measureText(text);
+    if (!tr.isEmpty()) t = tr;
+    if (g_fmfBRectRect) g_fmfBRectRect(fm, result, r, flags, t, tabstops, tabarray);
+    if (!tr.isEmpty()) result->setWidth(result->width() + cjkPadF(fm));
+    return result;
+}
+void *hookedFontFSize(const QFontMetricsF *fm, QSizeF *result, int flags,
+                      const QString &text, int tabstops, int *tabarray) {
+    QString t = text;
+    QString tr = measureText(text);
+    if (!tr.isEmpty()) t = tr;
+    if (g_fmfSize) g_fmfSize(fm, result, flags, t, tabstops, tabarray);
+    if (!tr.isEmpty()) result->setWidth(result->width() + cjkPadF(fm));
+    return result;
+}
+void *hookedFontFTBRect(const QFontMetricsF *fm, QRectF *result, const QString &text) {
+    QString t = text;
+    QString tr = measureText(text);
+    if (!tr.isEmpty()) t = tr;
+    if (g_fmfTBRect) g_fmfTBRect(fm, result, t);
+    if (!tr.isEmpty()) result->setWidth(result->width() + cjkPadF(fm));
+    return result;
+}
+void *hookedFontFElide(const QFontMetricsF *fm, QString *result, const QString &text,
+                       Qt::TextElideMode mode, qreal width, int flags) {
+    QString t = text;
+    QString tr = measureText(text);
+    if (!tr.isEmpty()) t = tr;
+    if (g_fmfElide) g_fmfElide(fm, result, t, mode, width, flags);
+    else *result = t;
+    return result;
+}
+
+// ---------------------------------------------------------------------------
+// QPainter::drawText .?8 个重载（Qt6 符号名与 Mari Qt5 一致，已验证）
+// ---------------------------------------------------------------------------
+using DrawPoint = void (*)(QPainter *, const QPoint &, const QString &);
+using DrawPointF = void (*)(QPainter *, const QPointF &, const QString &);
+using DrawPointF2 = void (*)(QPainter *, const QPointF &, const QString &, int, int);
+using DrawRect = void (*)(QPainter *, const QRect &, int, const QString &, QRect *);
+using DrawRectFOption = void (*)(QPainter *, const QRectF &, const QString &, const QTextOption &);
+using DrawRectFAlign = void (*)(QPainter *, const QRectF &, int, const QString &, QRectF *);
+using DrawXY = void (*)(QPainter *, int, int, const QString &);
+using DrawXYWH = void (*)(QPainter *, int, int, int, int, int, const QString &, QRect *);
+
+DrawPoint g_drawPoint = nullptr;
+DrawPointF g_drawPointF = nullptr;
+DrawPointF2 g_drawPointF2 = nullptr;
+DrawRect g_drawRect = nullptr;
+DrawRectFOption g_drawRectFOption = nullptr;
+DrawRectFAlign g_drawRectFAlign = nullptr;
+DrawXY g_drawXY = nullptr;
+DrawXYWH g_drawXYWH = nullptr;
+
+void hookedDrawPoint(QPainter *p, const QPoint &pt, const QString &text) {
+    QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
+    g_drawPoint(p, pt, t.isEmpty() ? text : t);
+}
+void hookedDrawPointF(QPainter *p, const QPointF &pt, const QString &text) {
+    QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
+    g_drawPointF(p, pt, t.isEmpty() ? text : t);
+}
+void hookedDrawPointF2(QPainter *p, const QPointF &pt, const QString &text, int flags, int just) {
+    QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
+    g_drawPointF2(p, pt, t.isEmpty() ? text : t, flags, just);
+}
+void hookedDrawRect(QPainter *p, const QRect &r, int flags, const QString &text, QRect *br) {
+    QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
+    g_drawRect(p, r, flags, t.isEmpty() ? text : t, br);
+}
+void hookedDrawRectFOption(QPainter *p, const QRectF &r, const QString &text, const QTextOption &opt) {
+    QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
+    g_drawRectFOption(p, r, t.isEmpty() ? text : t, opt);
+}
+void hookedDrawRectFAlign(QPainter *p, const QRectF &r, int flags, const QString &text, QRectF *br) {
+    QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
+    g_drawRectFAlign(p, r, flags, t.isEmpty() ? text : t, br);
+}
+void hookedDrawXY(QPainter *p, int x, int y, const QString &text) {
+    QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
+    g_drawXY(p, x, y, t.isEmpty() ? text : t);
+}
+void hookedDrawXYWH(QPainter *p, int x, int y, int w, int h, int flags, const QString &text, QRect *br) {
+    QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
+    g_drawXYWH(p, x, y, w, h, flags, t.isEmpty() ? text : t, br);
+}
+
+// ---------------------------------------------------------------------------
+// 节点图文本（Mari 同款思路）：Houdini 网络编辑器的节点标题/端口文本.?// QGraphicsSimpleTextItem / QGraphicsTextItem .?paint，而不.?QPainter::
+// drawText，所.?drawText 钩子抓不到。这.?hook 这两中paint，翻译后临时.?// 一中item 再画，并按宽度居中右对齐保持布局。（纯显示层，不改数据。）
+// ---------------------------------------------------------------------------
+using GraphicsSimpleTextPaint = void (*)(QGraphicsSimpleTextItem *, QPainter *,
+                                         const QStyleOptionGraphicsItem *, QWidget *);
+using GraphicsTextPaint = void (*)(QGraphicsTextItem *, QPainter *,
+                                   const QStyleOptionGraphicsItem *, QWidget *);
+
+GraphicsSimpleTextPaint g_graphicsSimpleTextPaint = nullptr;
+GraphicsTextPaint g_graphicsTextPaint = nullptr;
+bool g_nodeTextHookInstalled = false;
+
+// 取模块文件名（base name），用于定位哪个 DLL 的节点文本被 hook.?
+std::wstring moduleBaseName(HMODULE mod) {
+    std::vector<wchar_t> buf(1024);
+    if (!GetModuleFileNameW(mod, buf.data(), (DWORD)buf.size()))
+        return L"";
+    std::wstring path(buf.data());
+    size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+void hookedGraphicsSimpleTextPaint(QGraphicsSimpleTextItem *self, QPainter *painter,
+                                   const QStyleOptionGraphicsItem *option,
+                                   QWidget *widget) {
+    if (!self || !painter || !g_graphicsSimpleTextPaint) {
+        if (g_graphicsSimpleTextPaint)
+            g_graphicsSimpleTextPaint(self, painter, option, widget);
+        return;
+    }
+    const QString display = displayTranslation(self->text());
+    if (display.isEmpty()) {
+        g_graphicsSimpleTextPaint(self, painter, option, widget);
+        return;
+    }
+    { // 覆盖率诊断：节点文本命中（限制前 40 条，避免刷屏）
+        static int nodeHits = 0;
+        if (nodeHits < 40) {
+            ++nodeHits;
+            hookLog("NODEHIT[%d]: '%s'", nodeHits, self->text().toUtf8().constData());
+        }
+    }
+    QGraphicsSimpleTextItem translatedItem(display);
+    translatedItem.setFont(self->font());
+    translatedItem.setBrush(self->brush());
+    translatedItem.setPen(self->pen());
+    // 按文本宽度水平居中，避免换中文后标题/名称偏移.?
+    const qreal sourceWidth = self->boundingRect().width();
+    const qreal displayWidth = translatedItem.boundingRect().width();
+    painter->save();
+    painter->translate((sourceWidth - displayWidth) * 0.5, 0.0);
+    translatedItem.paint(painter, option, widget);
+    painter->restore();
+}
+
+void hookedGraphicsTextPaint(QGraphicsTextItem *self, QPainter *painter,
+                             const QStyleOptionGraphicsItem *option,
+                             QWidget *widget) {
+    if (!self || !painter || !g_graphicsTextPaint) {
+        if (g_graphicsTextPaint)
+            g_graphicsTextPaint(self, painter, option, widget);
+        return;
+    }
+    const QString display = displayTranslation(self->toPlainText());
+    if (display.isEmpty()) {
+        g_graphicsTextPaint(self, painter, option, widget);
+        return;
+    }
+    { // 覆盖率诊断：节点文本命中（限制前 40 条，避免刷屏）
+        static int nodeHitsText = 0;
+        if (nodeHitsText < 40) {
+            ++nodeHitsText;
+            hookLog("NODEHITTEXT[%d]: '%s'", nodeHitsText,
+                    self->toPlainText().toUtf8().constData());
+        }
+    }
+    QGraphicsTextItem translatedItem(display);
+    translatedItem.setFont(self->font());
+    translatedItem.setDefaultTextColor(self->defaultTextColor());
+    const qreal sourceWidth = self->boundingRect().width();
+    const qreal displayWidth = translatedItem.boundingRect().width();
+    painter->save();
+    painter->translate((sourceWidth - displayWidth) * 0.5, 0.0);
+    translatedItem.paint(painter, option, widget);
+    painter->restore();
+}
+
+// ---------------------------------------------------------------------------
+// 提示 / 参数帮助文本：富文本面板.?QTextDocument::setHtml/setPlainText/
+// setMarkdown（不.?drawText），所.?drawText 钩子抓不到。Hook 这三个内容入口，
+// 覆盖测试里给内容加「汉 」标记（并记录原文），确认抓到了提示文本.?// ---------------------------------------------------------------------------
+using SetHtmlFn     = void (*)(QTextDocument *, const QString &);
+using SetPlainFn    = void (*)(QTextDocument *, const QString &);
+using SetMarkdownFn = void (*)(QTextDocument *, const QString &,
+                               QFlags<QTextDocument::MarkdownFeature>);
+
+SetHtmlFn     g_setHtml     = nullptr;
+SetPlainFn    g_setPlain    = nullptr;
+SetMarkdownFn g_setMarkdown = nullptr;
+
+// 文本里含 ASCII 字母、且不含中文、长.?=2 —.?视为可翻译（覆盖测试）.?
+bool looksTranslatable(const QString &text) {
+    if (text.isEmpty() || containsCjk(text))
+        return false;
+    bool hasAscii = false;
+    for (QChar ch : text) {
+        const ushort u = ch.unicode();
+        if (u < 128 && ch.isLetter()) { hasAscii = true; break; }
+    }
+    return hasAscii;
+}
+
+void hookedSetHtml(QTextDocument *self, const QString &html) {
+    if (!self || !g_setHtml)
+        return;
+    QString out = html;
+    if (looksTranslatable(html)) {
+        hookLog("TIP[setHtml]: '%s'", html.left(200).toUtf8().constData());
+        out = QStringLiteral("汉 ") + html;
+        g_setHtml(self, out);
+        return;
+    }
+    g_setHtml(self, html);
+}
+
+void hookedSetPlainText(QTextDocument *self, const QString &text) {
+    if (!self || !g_setPlain)
+        return;
+    QString out = text;
+    if (looksTranslatable(text)) {
+        hookLog("TIP[setPlainText]: '%s'", text.left(200).toUtf8().constData());
+        out = QStringLiteral("汉 ") + text;
+        g_setPlain(self, out);
+        return;
+    }
+    g_setPlain(self, text);
+}
+
+void hookedSetMarkdown(QTextDocument *self, const QString &text,
+                       QFlags<QTextDocument::MarkdownFeature> feature) {
+    if (!self || !g_setMarkdown)
+        return;
+    QString out = text;
+    if (looksTranslatable(text)) {
+        hookLog("TIP[setMarkdown]: '%s'", text.left(200).toUtf8().constData());
+        out = QStringLiteral("汉 ") + text;
+        g_setMarkdown(self, out, feature);
+        return;
+    }
+    g_setMarkdown(self, text, feature);
+}
+
+// ---------------------------------------------------------------------------
+// 节点文字：网络编辑器.?RE 的“新 UI 路径”（RE_WindowDrawablePainter 继承
+// QStylePainter/QPainter），节点标题/名称很可能是 QPainter::drawStaticText
+// 静态文本（不经 QPainter::drawText，所.?drawText 钩子抓不到）。Hook 之.?// ---------------------------------------------------------------------------
+using DrawStaticTextPF = void (*)(QPainter *, const QPointF &, const QStaticText &);
+using DrawStaticTextP  = void (*)(QPainter *, const QPoint &, const QStaticText &);
+
+DrawStaticTextPF g_drawStaticTextPF = nullptr;
+DrawStaticTextP  g_drawStaticTextP  = nullptr;
+
+void hookedDrawStaticText(QPainter *p, const QPointF &pos, const QStaticText &st) {
+    if (!p || !g_drawStaticTextPF) {
+        if (g_drawStaticTextPF)
+            g_drawStaticTextPF(p, pos, st);
+        return;
+    }
+    const QString original = st.text();
+    const QString tr = displayTranslation(original);
+    if (tr.isEmpty()) {
+        g_drawStaticTextPF(p, pos, st);
+        return;
+    }
+    { // 覆盖率诊断：节点静态文本命中
+        static int nodeHits = 0;
+        if (nodeHits < 60) {
+            ++nodeHits;
+            hookLog("NODEHIT[%d]: '%s'", nodeHits, original.toUtf8().constData());
+        }
+    }
+    QStaticText out(tr);
+    out.setTextFormat(st.textFormat());
+    out.setTextWidth(st.textWidth());
+    out.setTextOption(st.textOption());
+    p->save();
+    g_drawStaticTextPF(p, pos, out);
+    p->restore();
+}
+
+// ---------------------------------------------------------------------------
+// IAT hook：替换所有已加载模块导入表里指向 drawText 的槽
+// ---------------------------------------------------------------------------
+struct ImportHookSlot {
+    void **slot = nullptr;
+    void *original = nullptr;
+    void *replacement = nullptr;
+};
+std::vector<ImportHookSlot> g_hookSlots;
+
+std::vector<HMODULE> loadedModules() {
+    std::vector<HMODULE> modules(256);
+    DWORD needed = 0;
+    for (;;) {
+        if (!EnumProcessModules(GetCurrentProcess(), modules.data(),
+                                static_cast<DWORD>(modules.size() * sizeof(HMODULE)),
+                                &needed))
+            return {};
+        if (needed <= modules.size() * sizeof(HMODULE)) {
+            modules.resize(needed / sizeof(HMODULE));
+            return modules;
+        }
+        modules.resize((needed / sizeof(HMODULE)) + 64);
+    }
+}
+
+bool replaceImportInModule(HMODULE module, std::vector<ImportHookSlot> &list,
+                           void *original, void *replacement) {
+    if (!module || !original || !replacement)
+        return false;
+    auto *base = reinterpret_cast<unsigned char *>(module);
+    auto *dos = reinterpret_cast<IMAGE_DOS_HEADER *>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE)
+        return false;
+    auto *nt = reinterpret_cast<IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE)
+        return false;
+    const DWORD importRva = nt->OptionalHeader
+        .DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress;
+    if (!importRva)
+        return false;
+    bool replaced = false;
+    auto *descriptor = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR *>(base + importRva);
+    for (; descriptor->Name; ++descriptor) {
+        if (!descriptor->FirstThunk)
+            continue;
+        auto *thunk = reinterpret_cast<IMAGE_THUNK_DATA *>(base + descriptor->FirstThunk);
+        for (; thunk->u1.Function; ++thunk) {
+            auto **slot = reinterpret_cast<void **>(&thunk->u1.Function);
+            if (*slot != original)
+                continue;
+            ImportHookSlot hook{slot, original, replacement};
+            list.push_back(hook);
+            DWORD oldProtection = 0;
+            if (!VirtualProtect(slot, sizeof(void *), PAGE_READWRITE, &oldProtection)) {
+                list.pop_back();
+                continue;
+            }
+            *slot = replacement;
+            DWORD ignored = 0;
+            VirtualProtect(slot, sizeof(void *), oldProtection, &ignored);
+            FlushInstructionCache(GetCurrentProcess(), slot, sizeof(void *));
+            replaced = true;
+        }
+    }
+    return replaced;
+}
+
+bool replaceImportAllModules(std::vector<ImportHookSlot> &list,
+                             void *original, void *replacement) {
+    bool any = false;
+    for (HMODULE module : loadedModules()) {
+        if (replaceImportInModule(module, list, original, replacement))
+            any = true;
+    }
+    return any;
+}
+
+// ---------------------------------------------------------------------------
+// 安装 drawText 钩子（Qt6：GetModuleHandleW(L"Qt6Gui.dll")）// ---------------------------------------------------------------------------
+bool installHooks() {
+    hookLog("installHooks: entered");
+    if (g_hooksInstalled)
+        return true;
+    HMODULE qtGui = GetModuleHandleW(L"Qt6Gui.dll");
+    if (!qtGui) {
+        hookLog("installHooks: Qt6Gui.dll NOT loaded");
+        return false;
+    }
+    bool installed = false;
+    auto hookOne = [&](const char *sym, void *hookFn, void *&ortSlot) -> bool {
+        void *orig = reinterpret_cast<void *>(GetProcAddress(qtGui, sym));
+        if (!orig) {
+            hookLog("installHooks: SYMBOL NOT FOUND: %s", sym);
+            return false;
+        }
+        ortSlot = orig;
+        const bool ok = replaceImportAllModules(g_hookSlots, orig, hookFn);
+        hookLog("installHooks: symbol=%s orig=%p slots=%zu ok=%d",
+                sym, orig, g_hookSlots.size(), ok ? 1 : 0);
+        return ok;
+    };
+    installed |= hookOne("?drawText@QPainter@@QEAAXAEBVQPoint@@AEBVQString@@@Z",
+                         (void *)&hookedDrawPoint, (void *&)g_drawPoint);
+    installed |= hookOne("?drawText@QPainter@@QEAAXAEBVQPointF@@AEBVQString@@@Z",
+                         (void *)&hookedDrawPointF, (void *&)g_drawPointF);
+    installed |= hookOne("?drawText@QPainter@@QEAAXAEBVQPointF@@AEBVQString@@HH@Z",
+                         (void *)&hookedDrawPointF2, (void *&)g_drawPointF2);
+    installed |= hookOne("?drawText@QPainter@@QEAAXAEBVQRect@@HAEBVQString@@PEAV2@@Z",
+                         (void *)&hookedDrawRect, (void *&)g_drawRect);
+    installed |= hookOne("?drawText@QPainter@@QEAAXAEBVQRectF@@AEBVQString@@AEBVQTextOption@@@Z",
+                         (void *)&hookedDrawRectFOption, (void *&)g_drawRectFOption);
+    installed |= hookOne("?drawText@QPainter@@QEAAXAEBVQRectF@@HAEBVQString@@PEAV2@@Z",
+                         (void *)&hookedDrawRectFAlign, (void *&)g_drawRectFAlign);
+    installed |= hookOne("?drawText@QPainter@@QEAAXHHAEBVQString@@@Z",
+                         (void *)&hookedDrawXY, (void *&)g_drawXY);
+    installed |= hookOne("?drawText@QPainter@@QEAAXHHHHHAEBVQString@@PEAVQRect@@@Z",
+                         (void *)&hookedDrawXYWH, (void *&)g_drawXYWH);
+    if (!installed || g_hookSlots.empty())
+        return false;
+    g_hooksInstalled = true;
+    hookLog("HOOKS INSTALLED: %zu slots patched", g_hookSlots.size());
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// (Re)scan every loaded module and redirect its QPainter::drawText imports.
+// Idempotent: replaceImportInModule only rewrites slots that still point at the
+// ORIGINAL, so re-running patches any DLL that loaded after the first pass.
+// Used by the periodic rescan timer to catch late-loaded Houdini plugin DLLs.
+// ---------------------------------------------------------------------------
+void patchDrawTextModules() {
+    if (!g_hooksInstalled)
+        return;
+    const size_t before = g_hookSlots.size();
+    struct Sym { void *orig; void *hook; };
+    Sym syms[] = {
+        {(void *)g_drawPoint,     (void *)&hookedDrawPoint},
+        {(void *)g_drawPointF,    (void *)&hookedDrawPointF},
+        {(void *)g_drawPointF2,   (void *)&hookedDrawPointF2},
+        {(void *)g_drawRect,      (void *)&hookedDrawRect},
+        {(void *)g_drawRectFOption,(void *)&hookedDrawRectFOption},
+        {(void *)g_drawRectFAlign,(void *)&hookedDrawRectFAlign},
+        {(void *)g_drawXY,        (void *)&hookedDrawXY},
+        {(void *)g_drawXYWH,      (void *)&hookedDrawXYWH},
+    };
+    for (HMODULE mod : loadedModules()) {
+        if (mod == g_moduleHandle)
+            continue;
+        for (const Sym &s : syms) {
+            if (s.orig)
+                replaceImportInModule(mod, g_hookSlots, s.orig, s.hook);
+        }
+    }
+    if (g_hookSlots.size() != before)
+        hookLog("patchDrawTextModules: slots grew %zu -> %zu",
+                before, g_hookSlots.size());
+}
+
+// ---------------------------------------------------------------------------
+// 节点图文.?hook：解.?Qt6 .?QGraphicsSimpleTextItem/QGraphicsTextItem
+// paint，替换所有已加载模块导入表里指向它们的槽（幂等）。节点图模块可能
+// 在工程打开后才加载，所以也放进周期性重扫。返回是否至少打中一处.?// ---------------------------------------------------------------------------
+bool installNodeTextHooks() {
+    HMODULE qtWidgets = GetModuleHandleW(L"Qt6Widgets.dll");
+    if (!qtWidgets)
+        return false;
+    void *origSimple = reinterpret_cast<void *>(GetProcAddress(qtWidgets,
+        "?paint@QGraphicsSimpleTextItem@@UEAAXPEAVQPainter@@PEBVQStyleOptionGraphicsItem@@PEAVQWidget@@@Z"));
+    if (origSimple) {
+        g_graphicsSimpleTextPaint = reinterpret_cast<GraphicsSimpleTextPaint>(origSimple);
+        for (HMODULE mod : loadedModules()) {
+            if (mod == g_moduleHandle)
+                continue;
+            if (replaceImportInModule(mod, g_hookSlots, origSimple,
+                                      reinterpret_cast<void *>(&hookedGraphicsSimpleTextPaint)))
+                hookLog("installNodeTextHooks: patched simple-%S",
+                        moduleBaseName(mod).c_str());
+        }
+    }
+    void *origText = reinterpret_cast<void *>(GetProcAddress(qtWidgets,
+        "?paint@QGraphicsTextItem@@UEAAXPEAVQPainter@@PEBVQStyleOptionGraphicsItem@@PEAVQWidget@@@Z"));
+    if (origText) {
+        g_graphicsTextPaint = reinterpret_cast<GraphicsTextPaint>(origText);
+        for (HMODULE mod : loadedModules()) {
+            if (mod == g_moduleHandle)
+                continue;
+            if (replaceImportInModule(mod, g_hookSlots, origText,
+                                      reinterpret_cast<void *>(&hookedGraphicsTextPaint)))
+                hookLog("installNodeTextHooks: patched text-%S",
+                        moduleBaseName(mod).c_str());
+        }
+    }
+    return true;
+}
+
+// Hook QTextDocument::setHtml/setPlainText/setMarkdown（提.?帮助面板内容入口）.?
+void installTooltipHooks() {
+    HMODULE qtGui = GetModuleHandleW(L"Qt6Gui.dll");
+    if (!qtGui)
+        return;
+    void *h = GetProcAddress(qtGui,
+        "?setHtml@QTextDocument@@QEAAXAEBVQString@@@Z");
+    if (h && !g_setHtml) {
+        g_setHtml = reinterpret_cast<SetHtmlFn>(h);
+        for (HMODULE mod : loadedModules())
+            if (mod != g_moduleHandle)
+                replaceImportInModule(mod, g_hookSlots, h,
+                                      reinterpret_cast<void *>(&hookedSetHtml));
+    }
+    void *p = GetProcAddress(qtGui,
+        "?setPlainText@QTextDocument@@QEAAXAEBVQString@@@Z");
+    if (p && !g_setPlain) {
+        g_setPlain = reinterpret_cast<SetPlainFn>(p);
+        for (HMODULE mod : loadedModules())
+            if (mod != g_moduleHandle)
+                replaceImportInModule(mod, g_hookSlots, p,
+                                      reinterpret_cast<void *>(&hookedSetPlainText));
+    }
+    void *m = GetProcAddress(qtGui,
+        "?setMarkdown@QTextDocument@@QEAAXAEBVQString@@V?$QFlags@W4MarkdownFeature@QTextDocument@@@@@Z");
+    if (m && !g_setMarkdown) {
+        g_setMarkdown = reinterpret_cast<SetMarkdownFn>(m);
+        for (HMODULE mod : loadedModules())
+            if (mod != g_moduleHandle)
+                replaceImportInModule(mod, g_hookSlots, m,
+                                      reinterpret_cast<void *>(&hookedSetMarkdown));
+    }
+    hookLog("installTooltipHooks: setHtml=%p setPlain=%p setMarkdown=%p",
+            (void*)g_setHtml, (void*)g_setPlain, (void*)g_setMarkdown);
+}
+
+// Hook QPainter::drawStaticText（网络编辑器节点标题/名称的静态文本路径）.?
+void installStaticTextHooks() {
+    HMODULE qtGui = GetModuleHandleW(L"Qt6Gui.dll");
+    if (!qtGui)
+        return;
+    void *f = GetProcAddress(qtGui,
+        "?drawStaticText@QPainter@@QEAAXAEBVQPointF@@AEBVQStaticText@@@Z");
+    if (f && !g_drawStaticTextPF) {
+        g_drawStaticTextPF = reinterpret_cast<DrawStaticTextPF>(f);
+        for (HMODULE mod : loadedModules())
+            if (mod != g_moduleHandle)
+                replaceImportInModule(mod, g_hookSlots, f,
+                                      reinterpret_cast<void *>(&hookedDrawStaticText));
+    }
+    hookLog("installStaticTextHooks: drawStaticText(PF)=%p",
+            (void*)g_drawStaticTextPF);
+}
+
+#ifdef HAVE_HDK
+// ---------------------------------------------------------------------------
+// 节点文字诊断（对应八.?Font::CompiledString）：网络编辑器文字走 RE .?// RE_Font::createFontDeferData(strings, fonts, positions, colors, ...) —.?.?// 字符串数组编成文本几何。这.?hook 它，把传入的字符串打印出来，确认节点
+// 文字确实从这里进来；确认后再做字符串替换实现翻译.?// .?ABI 等价的通用类型定义函数指针（避免引重头 RE 头），仅依赖 UT 头读字符串.?// ---------------------------------------------------------------------------
+using CreateFontDeferDataFn = void (*)(void *, const void *, const void *,
+                                       const void *, const void *, const void *,
+                                       float, float, float, float, void *, bool);
+CreateFontDeferDataFn g_createFontDeferData = nullptr;
+
+// .?HDK SDK 头推导的最小内存布局（避.?include UT/RE 头，那会.?TBB 等重依赖）：
+//   UT_StringHolder = { const char* myData; int32 myLength; uint32 myHash; }
+//   UT_Array<T>     = { T* myData; LabeledCapacity myCapacity; exint mySize; }
+//     其中 LabeledCapacity(=UT_LabeledCapacity) 包裹 uint64 容量.?
+struct UtStrHolderView { const char *data; int32_t length; uint32_t hash; };
+struct UtStrArrayView  {
+    UtStrHolderView *items;   // offset 0  myData
+    uint64_t         capacity;// offset 8  myCapacity
+    int64_t          size;    // offset 16 mySize
+};
+
+void hookedCreateFontDeferData(void *render, const void *stringsRef,
+                               const void *a3, const void *a4, const void *a5,
+                               const void *a6, float f1, float f2, float f3,
+                               float f4, void *out, bool flag) {
+    if (g_createFontDeferData) {
+        { // 无条件调用诊断：确认该函数是否真的被调用
+            static int callCount = 0;
+            if (callCount < 6) {
+                ++callCount;
+                hookLog("FONTDEFER CALL[%d]: render=%p stringsRef=%p", callCount,
+                        render, stringsRef);
+            } else {
+                static bool calledOnce = false;
+                if (!calledOnce) {
+                    calledOnce = true;
+                    hookLog("FONTDEFER CALL: ... (more calls suppressed)");
+                }
+            }
+        }
+        if (stringsRef) {
+            const UtStrArrayView *arr =
+                reinterpret_cast<const UtStrArrayView *>(stringsRef);
+            const int64_t n = arr->size;
+            for (int64_t i = 0; i < n && i < 40; ++i) {
+                const UtStrHolderView &s = arr->items[i];
+                if (s.data && s.length > 0)
+                    hookLog("FONTDEFER[%d]: '%.*s'", (int)i, (int)s.length, s.data);
+            }
+            if (n > 40)
+                hookLog("FONTDEFER: ... (%lld more)", (long long)(n - 40));
+        }
+        g_createFontDeferData(render, stringsRef, a3, a4, a5, a6,
+                              f1, f2, f3, f4, out, flag);
+    }
+}
+
+void installFontDeferHook() {
+    HMODULE re = GetModuleHandleW(L"libRE.dll");
+    if (!re) {
+        hookLog("installFontDeferHook: libRE.dll not loaded");
+        return;
+    }
+    void *orig = reinterpret_cast<void *>(GetProcAddress(re,
+        "?createFontDeferData@RE_Font@@SAXPEAVRE_Render@@AEBVUT_StringArray@@"
+        "AEBV?$UT_Array@PEAVRE_Font@@@@AEBV?$UT_Array@PEAVtransform@UT_Unicode@@@@"
+        "AEBV?$UT_Array@U?$UT_RGBAT@M@@@@AEBV?$UT_Array@V?$UT_Vector3T@M@@@@"
+        "MMMMAEAV?$UT_Array@VRE_FontDeferData@@@@_N@Z"));
+    if (!orig) {
+        hookLog("installFontDeferHook: createFontDeferData NOT found");
+        return;
+    }
+    g_createFontDeferData = reinterpret_cast<CreateFontDeferDataFn>(orig);
+    const size_t before = g_hookSlots.size();
+    for (HMODULE mod : loadedModules()) {
+        if (mod == g_moduleHandle)
+            continue;
+        if (replaceImportInModule(mod, g_hookSlots, orig,
+                                  reinterpret_cast<void *>(&hookedCreateFontDeferData)))
+            hookLog("installFontDeferHook: patched %S", moduleBaseName(mod).c_str());
+    }
+    hookLog("installFontDeferHook: orig=%p slots=%zu", orig,
+            g_hookSlots.size() - before);
+}
+#endif
+
+// ---------------------------------------------------------------------------
+// 字体测量钩子安装：解.?Qt6 .?QFontMetrics 符号（Qt6 已移.?width）// .?horizontalAdvance 替代），再遍历模块替.?IAT 槽.?// ---------------------------------------------------------------------------
+std::vector<ImportHookSlot> g_fontHookSlots;
+
+bool isExecutableCodeAddr(const void *p) {
+    if (!p) return false;
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(p, &mbi, sizeof(mbi))) return false;
+    if (mbi.State != MEM_COMMIT || mbi.Protect == PAGE_NOACCESS) return false;
+    const DWORD exec = PAGE_EXECUTE | PAGE_EXECUTE_READ |
+                       PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    return (mbi.Protect & exec) != 0;
+}
+
+bool fontSymbolsAreValid() {
+    const void *ptrs[] = {
+        (void *)g_fmHAdv, (void *)g_fmBRect, (void *)g_fmBRectRect,
+        (void *)g_fmBRectXYWH, (void *)g_fmSize, (void *)g_fmTBRect,
+        (void *)g_fmElide, (void *)g_fmfHAdv, (void *)g_fmfBRect,
+        (void *)g_fmfBRectRect, (void *)g_fmfSize, (void *)g_fmfTBRect,
+        (void *)g_fmfElide,
+    };
+    bool found = false;
+    for (const void *p : ptrs) {
+        if (!p)
+            continue;
+        found = true;
+        if (!isExecutableCodeAddr(p))
+            return false;
+    }
+    return found && g_fmHAdv != nullptr;
+}
+
+void patchFontModules() {
+    if (!g_fontMeasureReady)
+        return;
+    struct Sym { void *orig; void *hook; };
+    Sym syms[] = {
+        {(void *)g_fmHAdv, (void *)&hookedFontHAdv},
+        {(void *)g_fmBRect, (void *)&hookedFontBRect},
+        {(void *)g_fmBRectRect, (void *)&hookedFontBRectRect},
+        {(void *)g_fmBRectXYWH, (void *)&hookedFontBRectXYWH},
+        {(void *)g_fmSize, (void *)&hookedFontSize},
+        {(void *)g_fmTBRect, (void *)&hookedFontTBRect},
+        {(void *)g_fmElide, (void *)&hookedFontElide},
+        {(void *)g_fmfHAdv, (void *)&hookedFontFHAdv},
+        {(void *)g_fmfBRect, (void *)&hookedFontFBRect},
+        {(void *)g_fmfBRectRect, (void *)&hookedFontFBRectRect},
+        {(void *)g_fmfSize, (void *)&hookedFontFSize},
+        {(void *)g_fmfTBRect, (void *)&hookedFontFTBRect},
+        {(void *)g_fmfElide, (void *)&hookedFontFElide},
+    };
+    for (const Sym &s : syms) {
+        if (s.orig)
+            replaceImportAllModules(g_fontHookSlots, s.orig, s.hook);
+    }
+}
+
+void installFontMeasurementHooks() {
+    if (g_fontHooksInstalled)
+        return;
+    HMODULE qtGui = GetModuleHandleW(L"Qt6Gui.dll");
+    if (!qtGui)
+        return;
+    g_fmHAdv = (FmHAdv)GetProcAddress(qtGui,
+        "?horizontalAdvance@QFontMetrics@@QEBAHAEBVQString@@H@Z");
+    g_fmBRect = (FmBRectRaw)GetProcAddress(qtGui,
+        "?boundingRect@QFontMetrics@@QEBA?AVQRect@@AEBVQString@@@Z");
+    g_fmBRectRect = (FmBRectRectRaw)GetProcAddress(qtGui,
+        "?boundingRect@QFontMetrics@@QEBA?AVQRect@@AEBV2@HAEBVQString@@HPEAH@Z");
+    g_fmBRectXYWH = (FmBRectXYWHRaw)GetProcAddress(qtGui,
+        "?boundingRect@QFontMetrics@@QEBA?AVQRect@@HHHHHAEBVQString@@HPEAH@Z");
+    g_fmSize = (FmSizeRaw)GetProcAddress(qtGui,
+        "?size@QFontMetrics@@QEBA?AVQSize@@HAEBVQString@@HPEAH@Z");
+    g_fmTBRect = (FmTBRectRaw)GetProcAddress(qtGui,
+        "?tightBoundingRect@QFontMetrics@@QEBA?AVQRect@@AEBVQString@@@Z");
+    g_fmElide = (FmElideRaw)GetProcAddress(qtGui,
+        "?elidedText@QFontMetrics@@QEBA?AVQString@@AEBV2@W4TextElideMode@Qt@@HH@Z");
+    g_fmfHAdv = (FmFHAdv)GetProcAddress(qtGui,
+        "?horizontalAdvance@QFontMetricsF@@QEBANAEBVQString@@H@Z");
+    g_fmfBRect = (FmFBRectRaw)GetProcAddress(qtGui,
+        "?boundingRect@QFontMetricsF@@QEBA?AVQRectF@@AEBVQString@@@Z");
+    g_fmfBRectRect = (FmFBRectRectRaw)GetProcAddress(qtGui,
+        "?boundingRect@QFontMetricsF@@QEBA?AVQRectF@@AEBV2@HAEBVQString@@HPEAH@Z");
+    g_fmfSize = (FmFSizeRaw)GetProcAddress(qtGui,
+        "?size@QFontMetricsF@@QEBA?AVQSizeF@@HAEBVQString@@HPEAH@Z");
+    g_fmfTBRect = (FmFTBRectRaw)GetProcAddress(qtGui,
+        "?tightBoundingRect@QFontMetricsF@@QEBA?AVQRectF@@AEBVQString@@@Z");
+    g_fmfElide = (FmFElideRaw)GetProcAddress(qtGui,
+        "?elidedText@QFontMetricsF@@QEBA?AVQString@@AEBV2@W4TextElideMode@Qt@@NH@Z");
+
+    g_fontMeasureReady = fontSymbolsAreValid();
+    g_fontHooksInstalled = g_fontMeasureReady;
+    if (g_fontHooksInstalled) {
+        patchFontModules();
+        hookLog("FONT HOOKS INSTALLED: measure ready(slots=%zu)", g_fontHookSlots.size());
+    } else {
+        hookLog("FONT HOOKS: symbols invalid, measurement disabled");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 事件过滤器：实时刷新（substance3d 同款思路）.?// 不遍历全.?widget（那会卡死），而是拦截每个控件的显.?准备/布局/重绘
+// 事件，对触发的那中widget .?update()，让它重新走 drawText 钩子完成翻译.?// 这样界面每次变化都即时翻译，且分散到单个事件，安全不卡死.?// ---------------------------------------------------------------------------
+class RefreshEventFilter final : public QObject {
+public:
+    using QObject::QObject;
+bool eventFilter(QObject *object, QEvent *event) override {
+        const QEvent::Type type = event->type();
+        if (type == QEvent::Show || type == QEvent::Polish ||
+            type == QEvent::LayoutRequest || type == QEvent::ActionAdded) {
+            if (auto *widget = qobject_cast<QWidget *>(object)) {
+                if (widget->isVisible())
+                    widget->update();
+            }
+        }
+        return false;
+    }
+};
+
+// 强制本进程所有顶层可见窗口及其子窗口重绘（Win32 层，不遍.?Qt widget 树，
+// 安全）。网络编辑器可能是独立窗.?.?HWND，只重绘主窗口会漏掉它.?
+BOOL CALLBACK ForceRepaintWindow(HWND hwnd, LPARAM) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != GetCurrentProcessId() || !IsWindowVisible(hwnd))
+        return TRUE;
+    if (GetWindow(hwnd, GW_OWNER))
+        return TRUE;
+    InvalidateRect(hwnd, nullptr, TRUE);
+    RedrawWindow(hwnd, nullptr, nullptr,
+                 RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+    InvalidateRect(hwnd, nullptr, TRUE);
+    return TRUE;
+}
+
+void forceMainWindowRepaint() {
+    EnumWindows(ForceRepaintWindow, 0);
+}
+
+void installRefreshFilter() {
+    if (!QApplication::instance())
+        return;
+    static RefreshEventFilter *filter = nullptr;
+    if (!filter) {
+        filter = new RefreshEventFilter(QApplication::instance());
+        QApplication::instance()->installEventFilter(filter);
+        hookLog("installRefreshFilter: installed event filter");
+    }
+    // 强制主窗口整幅重绘：Houdini 界面注入时已静止，事件过滤器不会立刻.?    // 触发。用 Win32 强制主窗口（含子窗口）重绘，等效于「手动激活窗口」的
+    // 重绘路径，让所有已显示文本重新.?drawText 钩子完成翻译，无需用户手动
+    // 激活。之后界面变化由事件过滤器接手（新建/布局/显示.?update）.?    // 注意：不要用 topLevelWidgets()/allWidgets() 遍历——在 Houdini 6.8 中    // 即便 ABI 对齐也会卡死，这里改用纯 Win32 层，安全且即效.?    forceMainWindowRepaint();
+    hookLog("installRefreshFilter: forced main-window repaint");
+}
+
+// ---------------------------------------------------------------------------
+// 词典加载（DLL 同目.?translations/*_zh.json）// ---------------------------------------------------------------------------
+std::wstring modulePathW(HMODULE module) {
+    std::vector<wchar_t> buf(1024);
+    while (buf.size() <= 32768) {
+        DWORD n = GetModuleFileNameW(module, buf.data(), static_cast<DWORD>(buf.size()));
+        if (!n) return L"";
+        if (n < buf.size() - 1)
+            return std::wstring(buf.data(), n);
+        buf.resize(buf.size() * 2);
+    }
+    return L"";
+}
+
+void loadDictionariesFromDir(const std::wstring &dir) {
+    QDir trans(QString::fromStdWString(dir) + QStringLiteral("/translations"));
+    const QStringList files = trans.entryList(QStringList() << QStringLiteral("*_zh.json"),
+                                             QDir::Files, QDir::Name);
+    for (const QString &name : files)
+        loadTranslationsFromJson(trans.filePath(name));
+}
+
+void runOnGuiThread(QApplication *app) {
+    hookLog("runOnGuiThread: entered");
+    const std::wstring path = modulePathW(g_moduleHandle);
+    hookLog("runOnGuiThread: modulePath='%S'", path.c_str());
+    const std::wstring folder = path.empty()
+        ? L"" : path.substr(0, path.find_last_of(L"\\/"));
+    // 覆盖率验证阶段：先跳过词典加载，直接.?hook，确.?drawText 是否覆盖.?    // 词典加载.?UI 完全就绪后再恢复.?    hookLog("runOnGuiThread: skipping dictionary load for coverage test");
+    hookLog("runOnGuiThread: dictionaries loaded, calling installHooks");
+    installHooks();
+    hookLog("runOnGuiThread: installHooks returned");
+    installFontMeasurementHooks();
+    hookLog("runOnGuiThread: installFontMeasurementHooks returned");
+    installNodeTextHooks();
+    hookLog("runOnGuiThread: installNodeTextHooks returned");
+    installTooltipHooks();
+    hookLog("runOnGuiThread: installTooltipHooks returned");
+    installStaticTextHooks();
+    hookLog("runOnGuiThread: installStaticTextHooks returned");
+#ifdef HAVE_HDK
+    installFontDeferHook();
+    hookLog("runOnGuiThread: installFontDeferHook returned");
+#endif
+    installRefreshFilter();
+
+    // 晚加载的 Houdini 插件/模块 DLL 只在「首扫时已加载」的模块上打钩子）    // 之后的会漏掉；SpeedTree 同款做法：每 2 秒重扫一次（幂等、便宜））    // 60 秒后停止，避免整场会话空转。确保后加载的界面也能翻译.?
+    static bool rescanScheduled = false;
+    if (!rescanScheduled) {
+        rescanScheduled = true;
+        auto *timer = new QTimer(app);
+        timer->setInterval(2000);
+        QObject::connect(timer, &QTimer::timeout, [] {
+            patchDrawTextModules();
+            patchFontModules();
+            installNodeTextHooks();
+            installTooltipHooks();
+            installStaticTextHooks();
+#ifdef HAVE_HDK
+            installFontDeferHook();
+#endif
+        });
+        timer->start();
+        QTimer::singleShot(60000, app, [timer] { timer->stop(); });
+        hookLog("runOnGuiThread: rescan timer started (2s x 60s)");
+    }
+}
+
+DWORD WINAPI worker(LPVOID) {
+    hookLog("worker: starting, waiting for QApplication");
+    QApplication *app = nullptr;
+    for (int i = 0; i < 3000; ++i) {
+        if (QCoreApplication::instance()) {
+            if (i == 0)
+                hookLog("worker: QCoreApplication::instance() present");
+            app = qobject_cast<QApplication *>(QCoreApplication::instance());
+            if (app)
+                break;
+        }
+        Sleep(100);
+    }
+    if (!app) {
+        hookLog("worker: no QApplication found after 300s (instance=%p)",
+                (void*)QCoreApplication::instance());
+        return 1;
+    }
+    hookLog("worker: QApplication found, scheduling on GUI thread");
+    QTimer::singleShot(0, app, [app] { runOnGuiThread(app); });
+    return 0;
+}
+
+} // namespace
+
+BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        g_moduleHandle = hinst;
+        DisableThreadLibraryCalls(hinst);
+        hookLog("DllMain: process attach");
+        HANDLE h = CreateThread(nullptr, 0, worker, nullptr, 0, nullptr);
+        if (h)
+            CloseHandle(h);
+    }
+    return TRUE;
+}
