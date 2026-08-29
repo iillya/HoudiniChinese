@@ -13,6 +13,8 @@
 #include <QtCore/QJsonParseError>
 #include <QtCore/QString>
 #include <QtCore/QPointer>
+#include <QtCore/QVariant>
+#include <QtCore/QList>
 #include <QtGui/QPainter>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QFontMetricsF>
@@ -177,7 +179,9 @@ QString displayTranslation(const QString &text) {
         if (g_drawHitCount.load() <= 400)
             hookLog("HIT[%d]: '%s'", g_drawHitCount.load(),
                     trimmed.toUtf8().constData());
-        return QStringLiteral("汉 ") + trimmed;
+        // 词典翻译：only known UI labels translate; user input/values/paths/node
+        // names are not in the dictionary and are never translated.
+        return lookupTranslation(trimmed);
     }
     return {};
 }
@@ -194,10 +198,6 @@ QPointer<QWidget> g_editingWidget;
 bool isEditableInputWidget(const QWidget *w) {
     if (!w)
         return false;
-    // 文本输入控件通用标志（QLineEdit/QTextEdit/自研输入框都会设），能覆盖
-    // Houdini 的自定义输入框。
-    if (w->testAttribute(Qt::WA_InputMethodEnabled))
-        return true;
     if (qobject_cast<const QLineEdit *>(w))
         return true;
     if (qobject_cast<const QAbstractSpinBox *>(w))
@@ -212,31 +212,48 @@ bool isEditableInputWidget(const QWidget *w) {
 }
 
 // 带控件上下文的翻译：可编辑输入控件直接跳过（返回空），不翻译用户输入.?// 通过 QPainter::device()（QT6 .?widget()）动态取得正在绘制的控件.?
+bool isFocusedEditValue(const QString &text) {
+    if (!g_editingActive)          // 无输入框获得焦点 → 零开销
+        return false;
+    QWidget *fw = g_editingWidget;
+    if (!fw)
+        return false;
+    if (const auto *le = qobject_cast<const QLineEdit *>(fw))
+        if (le->text() == text) return true;
+    if (const auto *sp = qobject_cast<const QAbstractSpinBox *>(fw))
+        if (sp->text() == text) return true;
+    if (const auto *te = qobject_cast<const QTextEdit *>(fw))
+        if (!te->isReadOnly() && te->toPlainText() == text) return true;
+    if (const auto *pe = qobject_cast<const QPlainTextEdit *>(fw))
+        if (!pe->isReadOnly() && pe->toPlainText() == text) return true;
+    if (const auto *cb = qobject_cast<const QComboBox *>(fw))
+        if (cb->isEditable() && cb->currentText() == text) return true;
+    // 焦点可能是含输入框的容器：检查其子级 QLineEdit / QTextEdit 内容是否等于
+    // 正在绘制的文本（即该输入框的值），是则跳过。
+    // 自定义输入控件（标注等）：用输入法上下文文本取当前内容进行匹配。
+    {
+        const QVariant sur = fw->inputMethodQuery(Qt::ImSurroundingText);
+        if (sur.isValid() && sur.canConvert<QString>()) {
+            const QString st = sur.toString();
+            static int iq = 0;
+            if (iq < 10) {
+                ++iq;
+                hookLog("IMQ[%d]: '%s'", iq, st.toUtf8().constData());
+            }
+            if (!st.isEmpty() && st == text) return true;
+        }
+    }
+    return false;
+}
+
 QString displayTranslationForDevice(QPaintDevice *dev, const QString &text) {
     QWidget *w = dev ? dynamic_cast<QWidget *>(dev) : nullptr;
     if (isEditableInputWidget(w))
         return {};
-    // 兜底：焦点在输入控件上且正在绘制的就是它的内容 → 跳过。只匹配输入控件
-    // 自身的文本，不会误伤其它标签。
-    if (QWidget *fw = QApplication::focusWidget()) {
-        if (fw != w && isEditableInputWidget(fw)) {
-            if (const auto *le = qobject_cast<const QLineEdit *>(fw)) {
-                if (le->text() == text) return {};
-            }
-            if (const auto *sp = qobject_cast<const QAbstractSpinBox *>(fw)) {
-                if (sp->text() == text) return {};
-            }
-            if (const auto *te = qobject_cast<const QTextEdit *>(fw)) {
-                if (!te->isReadOnly() && te->toPlainText() == text) return {};
-            }
-            if (const auto *pe = qobject_cast<const QPlainTextEdit *>(fw)) {
-                if (!pe->isReadOnly() && pe->toPlainText() == text) return {};
-            }
-            if (const auto *cb = qobject_cast<const QComboBox *>(fw)) {
-                if (cb->isEditable() && cb->currentText() == text) return {};
-            }
-        }
-    }
+    if (w && g_editingActive && w == g_editingWidget)
+        return {};   // 画笔设备就是当前焦点输入控件 → 画的必是该输入框内容
+    if (isFocusedEditValue(text))
+        return {};
     return displayTranslation(text);
 }
 
@@ -1206,10 +1223,16 @@ bool eventFilter(QObject *object, QEvent *event) override {
         const QEvent::Type type = event->type();
         if (type == QEvent::FocusIn) {
             if (auto *widget = qobject_cast<QWidget *>(object)) {
-                if (isEditableInputWidget(widget)) {
-                    g_editingActive = true;
-                    g_editingWidget = widget;
-                }
+                if (widget->metaObject())
+                    hookLog("FOCUS-IN: class='%s' waIM=%d type=%d",
+                            widget->metaObject()->className(),
+                            widget->testAttribute(Qt::WA_InputMethodEnabled) ? 1 : 0,
+                            (int)widget->focusPolicy());
+                // 任意 QWidget 获得焦点都记录为“正在编辑/操作的控件”；只有
+                // 画笔设备正是这个控件时才跳过（它绘制的就是自己的输入内容），
+                // 其它控件/标签的画笔设备不是它，照常翻译。
+                g_editingActive = true;
+                g_editingWidget = widget;
             }
         } else if (type == QEvent::FocusOut) {
             if (auto *widget = qobject_cast<QWidget *>(object)) {
