@@ -138,10 +138,53 @@ QString lookupTranslation(const QString &text) {
     return {};
 }
 
+bool isFocusedEditValue(const QString &text);
+std::atomic<bool> g_editingActive{false};
+QPointer<QWidget> g_editingWidget;
+
+bool isHoudiniEditorTextCall() {
+    HMODULE ui = GetModuleHandleW(L"libUI.dll");
+    if (!ui)
+        return false;
+
+    // UI_Text is Houdini's private editable-text renderer. Resolve exported
+    // method boundaries instead of relying on ASLR-dependent addresses.
+    static const uintptr_t measureBegin = reinterpret_cast<uintptr_t>(GetProcAddress(ui,
+        "?getPreferredSizes@UI_Text@@UEAAXAEAH00000@Z"));
+    static const uintptr_t measureEnd = reinterpret_cast<uintptr_t>(GetProcAddress(ui,
+        "?initialize@UI_Text@@AEAAXPEBDW4UI_Justification@@AEBVUI_Color@@@Z"));
+    static const uintptr_t paintBegin = reinterpret_cast<uintptr_t>(GetProcAddress(ui,
+        "?paintLineWithColoring@UI_Text@@AEBAXAEAVQStylePainter@@AEBVQPointF@@AEBVUT_StringView@@H_NAEBVQPalette@@AEBVQFontMetricsF@@3@Z"));
+    static const uintptr_t paintEnd = reinterpret_cast<uintptr_t>(GetProcAddress(ui,
+        "?paintWrappedText@UI_Text@@AEBAXAEAVQStylePainter@@AEBVQRect@@AEBVUT_StringView@@AEBVQPalette@@AEBVQFontMetricsF@@_N@Z"));
+    if (!measureBegin || !measureEnd || !paintBegin || !paintEnd)
+        return false;
+
+    void *frames[20] = {};
+    const USHORT count = CaptureStackBackTrace(1, 20, frames, nullptr);
+    for (USHORT i = 0; i < count; ++i) {
+        const uintptr_t address = reinterpret_cast<uintptr_t>(frames[i]);
+        if ((address >= measureBegin && address < measureEnd) ||
+            (address >= paintBegin && address < paintEnd))
+            return true;
+    }
+    return false;
+}
+
 QString displayTranslation(const QString &text) {
     // 覆盖率验证：统计 drawText 调用与命中.?
     ++g_drawCallCount;
     if (!g_enabled)
+        return {};
+    // UI_Text owns Houdini's editable parameter strings. They are user data,
+    // not UI labels, so keep them verbatim in both focused and unfocused states.
+    if (isHoudiniEditorTextCall())
+        return {};
+    // This common boundary also covers Houdini's native RE/RV text renderer.
+    // Exclude only text belonging to the currently focused editor; unrelated
+    // labels must remain translated while the user is typing.
+    const bool focusedEditValue = isFocusedEditValue(text);
+    if (focusedEditValue)
         return {};
     if (text.isEmpty())
         return {};
@@ -190,9 +233,6 @@ QString displayTranslation(const QString &text) {
 // 只要某个可编辑输入框获得焦点（用户正在输入），就暂时停用翻译：有些输入
 // 控件绘制文本时 QPainter::device() 不是该控件（如离屏缓冲），单靠控件判断
 // 会漏，这里用焦点作兜底 —— 输入中不翻译。
-std::atomic<bool> g_editingActive{false};
-QPointer<QWidget> g_editingWidget;
-
 bool isEditableInputWidget(const QWidget *w) {
     if (!w)
         return false;
@@ -211,36 +251,45 @@ bool isEditableInputWidget(const QWidget *w) {
 
 // 带控件上下文的翻译：可编辑输入控件直接跳过（返回空），不翻译用户输入.?// 通过 QPainter::device()（QT6 .?widget()）动态取得正在绘制的控件.?
 bool isFocusedEditValue(const QString &text) {
-    if (!g_editingActive)          // 无输入框获得焦点 → 零开销
+    if (text.isEmpty())
         return false;
-    QWidget *fw = g_editingWidget;
+    QApplication *app = qobject_cast<QApplication *>(QCoreApplication::instance());
+    QWidget *fw = app ? app->focusWidget() : nullptr;
+    if (!fw)
+        fw = g_editingWidget;
     if (!fw)
         return false;
-    if (const auto *le = qobject_cast<const QLineEdit *>(fw))
-        if (le->text() == text) return true;
-    if (const auto *sp = qobject_cast<const QAbstractSpinBox *>(fw))
-        if (sp->text() == text) return true;
-    if (const auto *te = qobject_cast<const QTextEdit *>(fw))
-        if (!te->isReadOnly() && te->toPlainText() == text) return true;
-    if (const auto *pe = qobject_cast<const QPlainTextEdit *>(fw))
-        if (!pe->isReadOnly() && pe->toPlainText() == text) return true;
-    if (const auto *cb = qobject_cast<const QComboBox *>(fw))
-        if (cb->isEditable() && cb->currentText() == text) return true;
+    // Qt may paint an editor value in several runs (selection, preedit text,
+    // password echo, etc.), so equality with the complete value is too strict.
+    // Treat a non-empty painted run contained in the editor value as user data.
+    const auto isValueRun = [&text](const QString &value) {
+        return !text.isEmpty() && !value.isEmpty() &&
+               (value == text || value.contains(text));
+    };
+    for (QWidget *w = fw; w; w = w->parentWidget()) {
+        if (const auto *le = qobject_cast<const QLineEdit *>(w))
+            if (isValueRun(le->text())) return true;
+        if (const auto *sp = qobject_cast<const QAbstractSpinBox *>(w))
+            if (isValueRun(sp->text())) return true;
+        if (const auto *te = qobject_cast<const QTextEdit *>(w))
+            if (!te->isReadOnly() && isValueRun(te->toPlainText())) return true;
+        if (const auto *pe = qobject_cast<const QPlainTextEdit *>(w))
+            if (!pe->isReadOnly() && isValueRun(pe->toPlainText())) return true;
+        if (const auto *cb = qobject_cast<const QComboBox *>(w))
+            if (cb->isEditable() && isValueRun(cb->currentText())) return true;
+
+        // Houdini's parameter editor is a private QWidget rather than a
+        // QLineEdit. Its input-method queries are the stable public boundary.
+        const QVariant surrounding = w->inputMethodQuery(Qt::ImSurroundingText);
+        if (surrounding.isValid() && isValueRun(surrounding.toString()))
+            return true;
+        const QVariant selection = w->inputMethodQuery(Qt::ImCurrentSelection);
+        if (selection.isValid() && isValueRun(selection.toString()))
+            return true;
+    }
     // 焦点可能是含输入框的容器：检查其子级 QLineEdit / QTextEdit 内容是否等于
     // 正在绘制的文本（即该输入框的值），是则跳过。
     // 自定义输入控件（标注等）：用输入法上下文文本取当前内容进行匹配。
-    {
-        const QVariant sur = fw->inputMethodQuery(Qt::ImSurroundingText);
-        if (sur.isValid() && sur.canConvert<QString>()) {
-            const QString st = sur.toString();
-            static int iq = 0;
-            if (iq < 10) {
-                ++iq;
-                hookLog("IMQ[%d]: '%s'", iq, st.toUtf8().constData());
-            }
-            if (!st.isEmpty() && st == text) return true;
-        }
-    }
     return false;
 }
 
@@ -311,6 +360,10 @@ bool g_fontHooksInstalled = false;
 bool g_fontMeasureReady = false;
 
 QString measureText(const QString &text) {
+    // Cursor placement and selection geometry use the same font metrics calls.
+    // Translating here while drawText is excluded still corrupts editor layout.
+    if (isFocusedEditValue(text))
+        return {};
     return displayTranslation(text);
 }
 
@@ -1229,7 +1282,8 @@ bool eventFilter(QObject *object, QEvent *event) override {
                 // 任意 QWidget 获得焦点都记录为“正在编辑/操作的控件”；只有
                 // 画笔设备正是这个控件时才跳过（它绘制的就是自己的输入内容），
                 // 其它控件/标签的画笔设备不是它，照常翻译。
-                if (widget->testAttribute(Qt::WA_InputMethodEnabled)) {
+                if (isEditableInputWidget(widget) ||
+                    widget->testAttribute(Qt::WA_InputMethodEnabled)) {
                     g_editingActive = true;
                     g_editingWidget = widget;
                 }
