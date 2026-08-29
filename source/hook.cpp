@@ -36,6 +36,8 @@
 #include <windows.h>
 #include <psapi.h>
 
+#include "hook_lifecycle.h"
+
 #include <cstdarg>
 #include <cstdio>
 #include <vector>
@@ -1286,6 +1288,7 @@ void loadDictionariesFromDir(const std::wstring &dir) {
 }
 
 void runOnGuiThread(QApplication *app) {
+    // Phase 1: QApplication exists and execution is on its GUI thread.
     hookLog("runOnGuiThread: entered");
     const std::wstring path = modulePathW(g_moduleHandle);
     hookLog("runOnGuiThread: modulePath='%S'", path.c_str());
@@ -1309,14 +1312,20 @@ void runOnGuiThread(QApplication *app) {
 #endif
     installNodeRenderTextHooks();
     hookLog("runOnGuiThread: installNodeRenderTextHooks returned");
+    // Phase 2: keep an event filter for UI objects and layouts created later.
     installRefreshFilter();
 
-    // 晚加载的 Houdini 插件/模块 DLL 只在「首扫时已加载」的模块上打钩子）    // 之后的会漏掉；SpeedTree 同款做法：每 2 秒重扫一次（幂等、便宜））    // 60 秒后停止，避免整场会话空转。确保后加载的界面也能翻译.?
+    // Phase 3: optional bounded fallback for late-loaded Houdini modules.
+    if (!HoudiniHookLifecycle::kEnableDeferredPolling) {
+        hookLog("runOnGuiThread: deferred polling disabled");
+        return;
+    }
+
     static bool rescanScheduled = false;
     if (!rescanScheduled) {
         rescanScheduled = true;
         auto *timer = new QTimer(app);
-        timer->setInterval(2000);
+        timer->setInterval(HoudiniHookLifecycle::kDeferredScanIntervalMs);
         QObject::connect(timer, &QTimer::timeout, [] {
             patchDrawTextModules();
             patchFontModules();
@@ -1329,7 +1338,11 @@ void runOnGuiThread(QApplication *app) {
             installNodeRenderTextHooks();
         });
         timer->start();
-        QTimer::singleShot(60000, app, [timer] { timer->stop(); });
+        QTimer::singleShot(HoudiniHookLifecycle::kDeferredScanWindowMs, app,
+                           [timer] {
+                               timer->stop();
+                               timer->deleteLater();
+                           });
         hookLog("runOnGuiThread: rescan timer started (2s x 60s)");
     }
 }
@@ -1337,7 +1350,7 @@ void runOnGuiThread(QApplication *app) {
 DWORD WINAPI worker(LPVOID) {
     hookLog("worker: starting, waiting for QApplication");
     QApplication *app = nullptr;
-    for (int i = 0; i < 3000; ++i) {
+    for (int i = 0; i < HoudiniHookLifecycle::kApplicationWaitAttempts; ++i) {
         if (QCoreApplication::instance()) {
             if (i == 0)
                 hookLog("worker: QCoreApplication::instance() present");
@@ -1345,7 +1358,7 @@ DWORD WINAPI worker(LPVOID) {
             if (app)
                 break;
         }
-        Sleep(100);
+        Sleep(HoudiniHookLifecycle::kApplicationWaitIntervalMs);
     }
     if (!app) {
         hookLog("worker: no QApplication found after 300s (instance=%p)",
