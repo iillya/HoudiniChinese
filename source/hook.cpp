@@ -179,9 +179,7 @@ QString displayTranslation(const QString &text) {
         if (g_drawHitCount.load() <= 400)
             hookLog("HIT[%d]: '%s'", g_drawHitCount.load(),
                     trimmed.toUtf8().constData());
-        // 词典翻译：only known UI labels translate; user input/values/paths/node
-        // names are not in the dictionary and are never translated.
-        return lookupTranslation(trimmed);
+        return QStringLiteral("汉 ") + trimmed;
     }
     return {};
 }
@@ -1231,8 +1229,10 @@ bool eventFilter(QObject *object, QEvent *event) override {
                 // 任意 QWidget 获得焦点都记录为“正在编辑/操作的控件”；只有
                 // 画笔设备正是这个控件时才跳过（它绘制的就是自己的输入内容），
                 // 其它控件/标签的画笔设备不是它，照常翻译。
-                g_editingActive = true;
-                g_editingWidget = widget;
+                if (widget->testAttribute(Qt::WA_InputMethodEnabled)) {
+                    g_editingActive = true;
+                    g_editingWidget = widget;
+                }
             }
         } else if (type == QEvent::FocusOut) {
             if (auto *widget = qobject_cast<QWidget *>(object)) {
