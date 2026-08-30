@@ -15,12 +15,11 @@ set "ICONDIR=%ROOT%\icon"
 
 rem Qt 6 SDK (shared) - must be ABI-compatible with the Houdini Qt build.
 set "QT=%QT6_BASELINE%"
-if not exist "%QT%\lib\Qt6Core.lib" set "QT=%ROOT%\..\_ThirdParty\qt6.8.3"
-if not exist "%QT%\lib\Qt6Core.lib" set "QT=%ROOT%\..\_ThirdParty\qt6sdk"
+if not exist "%QT%\lib\Qt6Core.lib" set "QT=%ROOT%\..\_ThirdParty\Qt\6.8.3\msvc2022_64"
 if not exist "%QT%\lib\Qt6Core.lib" set "QT=%ROOT%\third_party\qt6sdk"
 if not exist "%QT%\lib\Qt6Core.lib" (
     echo [ERROR] Qt 6 x64 MSVC SDK not found.
-    echo Expected %ROOT%\..\_ThirdParty\qt6.8.3
+    echo Expected %ROOT%\..\_ThirdParty\Qt\6.8.3\msvc2022_64
     exit /b 1
 )
 
