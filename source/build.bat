@@ -35,6 +35,7 @@ if exist "%OBJDIR%" (
 )
 mkdir "%OUT%"
 mkdir "%OBJDIR%"
+mkdir "%OBJDIR%\detours"
 
 set "VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 if not exist "%VCVARS%" (
@@ -43,9 +44,23 @@ if not exist "%VCVARS%" (
 )
 call "%VCVARS%" >nul
 
+echo === Compiling Detours ===
+cl /nologo /O2 /W3 /c /EHsc /std:c++17 /Zc:gotoScope- ^
+   /DWIN32_LEAN_AND_MEAN /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS ^
+   /I"%CPP%\detours" /Fo"%OBJDIR%\detours\\" ^
+   "%CPP%\detours\creatwth.cpp" "%CPP%\detours\detours.cpp" ^
+   "%CPP%\detours\disasm.cpp" "%CPP%\detours\disolarm.cpp" ^
+   "%CPP%\detours\disolarm64.cpp" "%CPP%\detours\disolia64.cpp" ^
+   "%CPP%\detours\disolx64.cpp" "%CPP%\detours\disolx86.cpp" ^
+   "%CPP%\detours\image.cpp" "%CPP%\detours\modules.cpp"
+if errorlevel 1 exit /b 1
+lib /nologo /OUT:"%OBJDIR%\detours.lib" "%OBJDIR%\detours\*.obj"
+if errorlevel 1 exit /b 1
+
 echo === Compiling hook DLL (Qt6) ===
 cl /nologo /O2 /W4 /c /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 /DHOUDINI_CHINESE_DIAGNOSTICS ^
    /I"%QT%\include" ^
+   /I"%CPP%\detours" ^
    /DHAVE_HDK ^
    "%CPP%\hook.cpp" ^
    /Fo"%OBJDIR%\hook.obj"
@@ -54,6 +69,7 @@ if errorlevel 1 exit /b 1
 link /nologo /DLL "%OBJDIR%\hook.obj" ^
    /OUT:"%OUT%\HoudiniChineseHook.dll" ^
    /IMPLIB:"%OBJDIR%\HoudiniChineseHook.lib" ^
+   "%OBJDIR%\detours.lib" ^
    "%QT%\lib\Qt6Core.lib" "%QT%\lib\Qt6Gui.lib" "%QT%\lib\Qt6Widgets.lib" ^
    user32.lib shell32.lib psapi.lib version.lib
 if errorlevel 1 exit /b 1

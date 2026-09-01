@@ -43,14 +43,17 @@
 
 #include <windows.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 
 #include "hook_lifecycle.h"
+#include "detours/detours.h"
 
 #include <cstdarg>
 #include <cstring>
 #include <cstdio>
 #include <vector>
 #include <atomic>
+#include <memory>
 #include <utility>
 
 namespace {
@@ -1168,23 +1171,192 @@ void installReputStringHooks() {
     hookLog("installReputStringHooks: put=%p put2=%p putFont=%p putView=%p putMulti=%p", put, put2, putFont, putView, putMulti);
 }
 
-using QSGAddTextLayoutFn = void (*)(void *, const QPointF &, const QTextLayout *,
-                                       int, int, int, int);
+bool isExecutableAddress(const void *address) {
+    if (!address)
+        return false;
+    MEMORY_BASIC_INFORMATION info{};
+    if (!VirtualQuery(address, &info, sizeof(info)) ||
+        info.State != MEM_COMMIT ||
+        (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)))
+        return false;
+    const DWORD protection = info.Protect & 0xff;
+    return protection == PAGE_EXECUTE ||
+           protection == PAGE_EXECUTE_READ ||
+           protection == PAGE_EXECUTE_READWRITE ||
+           protection == PAGE_EXECUTE_WRITECOPY;
+}
+
+template <typename Function>
+bool attachInlineHook(Function &original, Function replacement) {
+    if (!isExecutableAddress(reinterpret_cast<void *>(original))) {
+        original = nullptr;
+        return false;
+    }
+
+    std::vector<HANDLE> threads;
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    bool ready = snapshot != INVALID_HANDLE_VALUE;
+    THREADENTRY32 entry{};
+    entry.dwSize = sizeof(entry);
+    if (ready && Thread32First(snapshot, &entry)) {
+        do {
+            if (entry.th32OwnerProcessID != GetCurrentProcessId() ||
+                entry.th32ThreadID == GetCurrentThreadId())
+                continue;
+            HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME |
+                                       THREAD_GET_CONTEXT |
+                                       THREAD_SET_CONTEXT |
+                                       THREAD_QUERY_INFORMATION,
+                                       FALSE, entry.th32ThreadID);
+            if (thread)
+                threads.push_back(thread);
+            else if (GetLastError() != ERROR_INVALID_PARAMETER)
+                ready = false;
+        } while (Thread32Next(snapshot, &entry));
+    } else {
+        ready = false;
+    }
+    if (snapshot != INVALID_HANDLE_VALUE)
+        CloseHandle(snapshot);
+
+    bool installed = false;
+    if (ready && DetourTransactionBegin() == NO_ERROR) {
+        ready = DetourUpdateThread(GetCurrentThread()) == NO_ERROR;
+        for (HANDLE thread : threads) {
+            if (DetourUpdateThread(thread) != NO_ERROR)
+                ready = false;
+        }
+        if (ready &&
+            DetourAttach(reinterpret_cast<PVOID *>(&original),
+                         reinterpret_cast<PVOID>(replacement)) == NO_ERROR) {
+            installed = DetourTransactionCommit() == NO_ERROR;
+        } else {
+            DetourTransactionAbort();
+        }
+    }
+    for (HANDLE thread : threads)
+        CloseHandle(thread);
+    if (!installed)
+        original = nullptr;
+    return installed;
+}
+
+using QSGInlineAddTextLayoutFn = void (__fastcall *)(
+    void *, QPointF, QTextLayout *, int, int, int, int);
+QSGInlineAddTextLayoutFn g_qsgInlineAddTextLayout = nullptr;
+
+std::unique_ptr<QTextLayout> makeQuickDisplayLayout(
+    const QTextLayout *source, const QString &text) {
+    if (!source || text.isEmpty())
+        return {};
+
+    auto result = std::make_unique<QTextLayout>(text, source->font());
+    result->setTextOption(source->textOption());
+    result->setCacheEnabled(source->cacheEnabled());
+
+    const QList<QTextLayout::FormatRange> formats = source->formats();
+    if (formats.size() == 1) {
+        QTextLayout::FormatRange format = formats.constFirst();
+        format.start = 0;
+        format.length = text.size();
+        result->setFormats({format});
+    }
+
+    result->beginLayout();
+    const int sourceLineCount = (std::max)(1, source->lineCount());
+    for (int index = 0; index < sourceLineCount; ++index) {
+        QTextLine line = result->createLine();
+        if (!line.isValid())
+            break;
+        if (source->lineCount() <= 0)
+            continue;
+        const QTextLine original = source->lineAt(
+            (std::min)(index, source->lineCount() - 1));
+        const qreal sourceWidth = original.width() > 0.0
+            ? original.width()
+            : (std::max)(qreal{1.0}, original.naturalTextWidth());
+        const bool contentSized =
+            sourceWidth <= original.naturalTextWidth() + 1.0;
+        if (contentSized)
+            line.setLineWidth(1000000.0);
+        const qreal width = contentSized
+            ? (std::max)(qreal{1.0}, line.naturalTextWidth())
+            : sourceWidth;
+        line.setLineWidth(width);
+        line.setPosition(original.position());
+    }
+    result->endLayout();
+
+    if (result->lineCount() == 0)
+        return {};
+    const QTextLine last = result->lineAt(result->lineCount() - 1);
+    if (last.textStart() + last.textLength() < text.size())
+        return {};
+    return result;
+}
+
+void __fastcall hookedQSGInlineAddTextLayout(
+    void *node, QPointF position, QTextLayout *layout,
+    int selectionStart, int selectionCount, int lineStart, int lineCount) {
+    if (!g_qsgInlineAddTextLayout)
+        return;
+
+    const bool wholeLayout = layout && lineStart == 0 &&
+        (lineCount == -1 || lineCount == layout->lineCount());
+    const bool selected = selectionStart != -1 || selectionCount != -1;
+    const QList<QTextLayout::FormatRange> formats = layout
+        ? layout->formats() : QList<QTextLayout::FormatRange>{};
+    const bool unsafeFormats = formats.size() > 1 ||
+        (formats.size() == 1 &&
+         (formats.constFirst().start != 0 ||
+          formats.constFirst().length < layout->text().size()));
+    const bool preedit = layout && !layout->preeditAreaText().isEmpty();
+
+    if (layout && wholeLayout && !selected && !unsafeFormats && !preedit) {
+        const QString translated = displayTranslation(layout->text());
+        if (!translated.isEmpty()) {
+            auto display = makeQuickDisplayLayout(layout, translated);
+            if (display) {
+                static std::atomic<int> quickHits{0};
+                const int hit = ++quickHits;
+                if (hit <= 400)
+                    hookLog("QQUICKHIT[%d]: '%s'", hit,
+                            layout->text().left(200).toUtf8().constData());
+                g_qsgInlineAddTextLayout(
+                    node, position, display.get(), selectionStart,
+                    selectionCount, lineStart,
+                    lineCount == -1 ? -1 : display->lineCount());
+                return;
+            }
+        }
+    }
+
+    g_qsgInlineAddTextLayout(node, position, layout, selectionStart,
+                             selectionCount, lineStart, lineCount);
+}
+
+bool installQtQuickTextLayoutHook() {
+    if (g_qsgInlineAddTextLayout)
+        return true;
+    HMODULE quick = GetModuleHandleW(L"Qt6Quick.dll");
+    if (!quick)
+        return false;
+    constexpr const char *symbol =
+        "?doAddTextLayout@QSGInternalTextNode@@MEAAXVQPointF@@"
+        "PEAVQTextLayout@@HHHH@Z";
+    g_qsgInlineAddTextLayout = reinterpret_cast<QSGInlineAddTextLayoutFn>(
+        GetProcAddress(quick, symbol));
+    const bool installed = attachInlineHook(
+        g_qsgInlineAddTextLayout, hookedQSGInlineAddTextLayout);
+    hookLog("installQtQuickTextLayoutHook: target=%p installed=%d",
+            reinterpret_cast<void *>(g_qsgInlineAddTextLayout),
+            installed ? 1 : 0);
+    return installed;
+}
+
 using QSGAddTextDocumentFn = void (*)(void *, const QPointF &, const QTextDocument *,
                                       int, int);
-QSGAddTextLayoutFn g_qsgAddTextLayout = nullptr;
 QSGAddTextDocumentFn g_qsgAddTextDocument = nullptr;
-
-void hookedQSGAddTextLayout(void *self, const QPointF &pos, const QTextLayout *layout,
-                            int a, int b, int c, int d) {
-    if (layout) {
-        const QString txt = layout->text();
-        if (!txt.isEmpty())
-            hookLog("QSGTEXTLAYOUT: '%s'", txt.left(200).toUtf8().constData());
-    }
-    if (g_qsgAddTextLayout)
-        g_qsgAddTextLayout(self, pos, layout, a, b, c, d);
-}
 
 void hookedQSGAddTextDocument(void *self, const QPointF &pos, const QTextDocument *doc,
                               int a, int b) {
@@ -1201,17 +1373,8 @@ void installQSGTextNodeHooks() {
     HMODULE quick = GetModuleHandleW(L"Qt6Quick.dll");
     if (!quick)
         return;
-    void *layoutFn = reinterpret_cast<void *>(GetProcAddress(quick,
-        "?addTextLayout@QSGTextNode@@QEAAXVQPointF@@PEAVQTextLayout@@HHHH@Z"));
     void *docFn = reinterpret_cast<void *>(GetProcAddress(quick,
         "?addTextDocument@QSGTextNode@@QEAAXVQPointF@@PEAVQTextDocument@@HH@Z"));
-    if (layoutFn && !g_qsgAddTextLayout) {
-        g_qsgAddTextLayout = reinterpret_cast<QSGAddTextLayoutFn>(layoutFn);
-        for (HMODULE mod : loadedModules())
-            if (mod != g_moduleHandle)
-                replaceImportInModule(mod, g_hookSlots, layoutFn,
-                                      reinterpret_cast<void *>(&hookedQSGAddTextLayout));
-    }
     if (docFn && !g_qsgAddTextDocument) {
         g_qsgAddTextDocument = reinterpret_cast<QSGAddTextDocumentFn>(docFn);
         for (HMODULE mod : loadedModules())
@@ -1219,7 +1382,7 @@ void installQSGTextNodeHooks() {
                 replaceImportInModule(mod, g_hookSlots, docFn,
                                       reinterpret_cast<void *>(&hookedQSGAddTextDocument));
     }
-    hookLog("installQSGTextNodeHooks: layout=%p doc=%p", layoutFn, docFn);
+    hookLog("installQSGTextNodeHooks: doc=%p", docFn);
 }
 
 struct UtStringHolderView {
@@ -2202,6 +2365,8 @@ void runOnGuiThread(QApplication *app) {
     hookLog("runOnGuiThread: installNodeRenderTextHooks returned");
     installReputStringHooks();
     hookLog("runOnGuiThread: installReputStringHooks returned");
+    installQtQuickTextLayoutHook();
+    hookLog("runOnGuiThread: installQtQuickTextLayoutHook returned");
     installQSGTextNodeHooks();
     hookLog("runOnGuiThread: installQSGTextNodeHooks returned");
     installUIStringListHooks();
@@ -2246,6 +2411,7 @@ void runOnGuiThread(QApplication *app) {
               installUITextPaintHook();
               installUITableTextPaintHooks();
               installReputStringHooks();
+              installQtQuickTextLayoutHook();
               installQSGTextNodeHooks();
         });
         timer->start();
