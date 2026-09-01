@@ -44,7 +44,7 @@ if not exist "%VCVARS%" (
 call "%VCVARS%" >nul
 
 echo === Compiling hook DLL (Qt6) ===
-cl /nologo /O2 /W4 /c /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 ^
+cl /nologo /O2 /W4 /c /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 /DHOUDINI_CHINESE_DIAGNOSTICS ^
    /I"%QT%\include" ^
    /DHAVE_HDK ^
    "%CPP%\hook.cpp" ^

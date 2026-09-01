@@ -22,13 +22,19 @@
 #include <QtGui/QColor>
 #include <QtGui/QTextDocument>
 #include <QtGui/QStaticText>
+#include <QtGui/QTextLayout>
 #include <QtGui/QTextItem>
+#include <QtGui/QPaintEvent>
+#include <QtGui/QPalette>
 #include <QtWidgets/QApplication>
+#include <QtWidgets/QCommonStyle>
 #include <QtWidgets/QLayout>
 #include <QtWidgets/QWidget>
 #include <QtWidgets/QGraphicsSimpleTextItem>
 #include <QtWidgets/QGraphicsTextItem>
 #include <QtWidgets/QStyleOptionGraphicsItem>
+#include <QtWidgets/QStyle>
+#include <QtWidgets/QStylePainter>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QAbstractSpinBox>
 #include <QtWidgets/QComboBox>
@@ -41,6 +47,7 @@
 #include "hook_lifecycle.h"
 
 #include <cstdarg>
+#include <cstring>
 #include <cstdio>
 #include <vector>
 #include <atomic>
@@ -51,12 +58,18 @@ namespace {
 // ---------------------------------------------------------------------------
 // 临时验证日志：记.?drawText 是否.?hook 到（命中次数 + 前若干文本）.?// 写到 %LOCALAPPDATA%\HoudiniChinese\hook_trace.log。仅用于覆盖率验证.?// ---------------------------------------------------------------------------
 void hookLog(const char* fmt, ...) {
-    const wchar_t* path = L"C:\\Users\\liuwenbo\\AppData\\Local\\HoudiniChinese\\hook_trace.log";
-    CreateDirectoryW(L"C:\\Users\\liuwenbo\\AppData\\Local\\HoudiniChinese", nullptr);
+    wchar_t localPath[32768] = {};
+    const DWORD length = GetEnvironmentVariableW(
+        L"LOCALAPPDATA", localPath, static_cast<DWORD>(std::size(localPath)));
+    if (!length || length >= std::size(localPath)) return;
+    const std::wstring directory =
+        std::wstring(localPath) + L"\\HoudiniChinese";
+    CreateDirectoryW(directory.c_str(), nullptr);
+    const std::wstring path = directory + L"\\hook_trace.log";
     char line[512] = {};
     va_list a; va_start(a, fmt); vsnprintf(line, sizeof(line) - 1, fmt, a); va_end(a);
     line[sizeof(line) - 1] = '\0';
-    HANDLE f = CreateFileW(path, FILE_APPEND_DATA, 3, nullptr,
+    HANDLE f = CreateFileW(path.c_str(), FILE_APPEND_DATA, 3, nullptr,
                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return;
     DWORD w = 0;
@@ -141,6 +154,8 @@ QString lookupTranslation(const QString &text) {
 bool isFocusedEditValue(const QString &text);
 std::atomic<bool> g_editingActive{false};
 QPointer<QWidget> g_editingWidget;
+QHash<QString, bool> g_seenWidgetClasses;
+thread_local bool g_allowHoudiniUiText = false;
 
 bool isHoudiniEditorTextCall() {
     HMODULE ui = GetModuleHandleW(L"libUI.dll");
@@ -178,7 +193,7 @@ QString displayTranslation(const QString &text) {
         return {};
     // UI_Text owns Houdini's editable parameter strings. They are user data,
     // not UI labels, so keep them verbatim in both focused and unfocused states.
-    if (isHoudiniEditorTextCall())
+    if (!g_allowHoudiniUiText && isHoudiniEditorTextCall())
         return {};
     // This common boundary also covers Houdini's native RE/RV text renderer.
     // Exclude only text belonging to the currently focused editor; unrelated
@@ -519,6 +534,74 @@ DrawRectFOption g_drawRectFOption = nullptr;
 DrawRectFAlign g_drawRectFAlign = nullptr;
 DrawXY g_drawXY = nullptr;
 DrawXYWH g_drawXYWH = nullptr;
+
+std::atomic<int> g_styleTextHitCount{0};
+
+// Houdini's native UI frequently calls QStyle::drawItemText directly from
+// libUI.dll. Those labels and list entries never pass through the public
+// QPainter::drawText imports that are hooked below. Intercept this final style
+// painting boundary and substitute only the QString argument; the widget,
+// model and Houdini resource remain untouched.
+using StyleDrawItemText = void (*)(const QStyle *, QPainter *, const QRect &,
+                                   int, const QPalette &, bool,
+                                   const QString &, QPalette::ColorRole);
+StyleDrawItemText g_styleDrawItemText = nullptr;
+StyleDrawItemText g_styleDrawItemTextVtableOriginal = nullptr;
+
+void hookedStyleDrawItemText(const QStyle *self, QPainter *painter,
+                             const QRect &rect, int flags,
+                             const QPalette &palette, bool enabled,
+                             const QString &text,
+                             QPalette::ColorRole role) {
+    const bool previous = g_allowHoudiniUiText;
+    g_allowHoudiniUiText = true;
+    const QString translated = displayTranslationForDevice(
+        painter ? painter->device() : nullptr, text);
+    g_allowHoudiniUiText = previous;
+
+    if (!translated.isEmpty()) {
+        const int hit = ++g_styleTextHitCount;
+        if (hit <= 400)
+            hookLog("STYLEHIT[%d]: '%s'", hit,
+                    text.toUtf8().constData());
+    }
+    StyleDrawItemText original = g_styleDrawItemTextVtableOriginal
+        ? g_styleDrawItemTextVtableOriginal : g_styleDrawItemText;
+    if (original)
+        original(self, painter, rect, flags, palette, enabled,
+                 translated.isEmpty() ? text : translated, role);
+}
+
+// QTextLayout::draw is the actual text painting path used by Qt item views and
+// rich text controls. Hooking it lets list/tree/table items join the coverage
+// test even though QPainter::drawText is not called.
+using QTextLayoutDrawFn = void (*)(const QTextLayout *, QPainter *,
+                                   const QPointF &,
+                                   const QList<QTextLayout::FormatRange> &,
+                                   const QRectF &);
+QTextLayoutDrawFn g_qtextLayoutDraw = nullptr;
+
+void hookedQTextLayoutDraw(const QTextLayout *self, QPainter *painter,
+                           const QPointF &pos,
+                           const QList<QTextLayout::FormatRange> &selections,
+                           const QRectF &clip) {
+    if (!self || !painter || !g_qtextLayoutDraw)
+        return;
+    const QString source = self->text();
+    const QString translated = displayTranslation(source);
+    if (translated.isEmpty()) {
+        g_qtextLayoutDraw(self, painter, pos, selections, clip);
+        return;
+    }
+    QTextLayout layout(translated, self->font());
+    layout.setTextOption(self->textOption());
+    layout.beginLayout();
+    layout.createLine();
+    layout.endLayout();
+    layout.draw(painter, pos);
+}
+
+
 
 void hookedDrawPoint(QPainter *p, const QPoint &pt, const QString &text) {
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
@@ -875,6 +958,676 @@ bool installHooks() {
 // ORIGINAL, so re-running patches any DLL that loaded after the first pass.
 // Used by the periodic rescan timer to catch late-loaded Houdini plugin DLLs.
 // ---------------------------------------------------------------------------
+bool installQTextLayoutDrawHook() {
+    HMODULE qtGui = GetModuleHandleW(L"Qt6Gui.dll");
+    if (!qtGui || g_qtextLayoutDraw)
+        return g_qtextLayoutDraw != nullptr;
+    void *orig = reinterpret_cast<void *>(GetProcAddress(qtGui,
+        "?draw@QTextLayout@@QEBAXPEAVQPainter@@AEBVQPointF@@AEBV?$QList@UFormatRange@QTextLayout@@@@AEBVQRectF@@@Z"));
+    if (!orig)
+        return false;
+    g_qtextLayoutDraw = reinterpret_cast<QTextLayoutDrawFn>(orig);
+    for (HMODULE mod : loadedModules()) {
+        if (mod == g_moduleHandle)
+            continue;
+        replaceImportInModule(mod, g_hookSlots, orig,
+                              reinterpret_cast<void *>(&hookedQTextLayoutDraw));
+    }
+    hookLog("QTextLayoutDrawHook: installed %p slots=%zu", orig, g_hookSlots.size());
+    return true;
+}
+
+bool installStyleItemTextHook() {
+    HMODULE qtWidgets = GetModuleHandleW(L"Qt6Widgets.dll");
+    if (!qtWidgets)
+        return false;
+    if (!g_styleDrawItemText) {
+        void *orig = reinterpret_cast<void *>(GetProcAddress(qtWidgets,
+            "?drawItemText@QStyle@@UEBAXPEAVQPainter@@AEBVQRect@@HAEBVQPalette@@_NAEBVQString@@W4ColorRole@4@@Z"));
+        if (!orig) {
+            hookLog("StyleItemTextHook: symbol not found");
+            return false;
+        }
+        g_styleDrawItemText = reinterpret_cast<StyleDrawItemText>(orig);
+    }
+
+    // drawItemText is virtual. Determine its ABI slot from a standard
+    // QCommonStyle, then patch only that slot in Houdini's existing style.
+    // This retains UI_QtPlutoStyle and avoids QApplication::setStyle(), which
+    // rebuilds Houdini's private style ownership and can terminate the process.
+    if (!QApplication::instance() || !QApplication::style())
+        return false;
+
+    QStyle *style = QApplication::style();
+    auto **vtable = *reinterpret_cast<void ***>(style);
+    QCommonStyle probeStyle;
+    auto **probeVtable = *reinterpret_cast<void ***>(&probeStyle);
+    if (!vtable || !probeVtable)
+        return false;
+
+    MEMORY_BASIC_INFORMATION tableMbi{};
+    if (VirtualQuery(probeVtable, &tableMbi, sizeof(tableMbi)) != sizeof(tableMbi))
+        return false;
+    const auto regionEnd = reinterpret_cast<uintptr_t>(tableMbi.BaseAddress) +
+                           static_cast<uintptr_t>(tableMbi.RegionSize);
+    const auto tableStart = reinterpret_cast<uintptr_t>(probeVtable);
+    const size_t available = regionEnd > tableStart
+        ? static_cast<size_t>((regionEnd - tableStart) / sizeof(void *)) : 0;
+    const size_t limit = (std::min)(available, size_t{256});
+    size_t drawItemTextSlot = limit;
+    for (size_t i = 0; i < limit; ++i) {
+        if (probeVtable[i] == reinterpret_cast<void *>(g_styleDrawItemText)) {
+            drawItemTextSlot = i;
+            break;
+        }
+    }
+    if (drawItemTextSlot == limit) {
+        hookLog("StyleItemTextHook: probe slot not found");
+        return false;
+    }
+
+    void **slot = &vtable[drawItemTextSlot];
+    if (*slot == reinterpret_cast<void *>(&hookedStyleDrawItemText))
+        return true;
+
+    MEMORY_BASIC_INFORMATION codeMbi{};
+    const bool executable = *slot &&
+        VirtualQuery(*slot, &codeMbi, sizeof(codeMbi)) == sizeof(codeMbi) &&
+        (codeMbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ |
+                            PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
+    if (!executable) {
+        hookLog("StyleItemTextHook: target is not executable class=%s slot=%zu",
+                style->metaObject() ? style->metaObject()->className() : "?",
+                drawItemTextSlot);
+        return false;
+    }
+
+    g_styleDrawItemTextVtableOriginal =
+        reinterpret_cast<StyleDrawItemText>(*slot);
+    DWORD oldProtection = 0;
+    if (!VirtualProtect(slot, sizeof(void *), PAGE_READWRITE, &oldProtection))
+        return false;
+    *slot = reinterpret_cast<void *>(&hookedStyleDrawItemText);
+    DWORD ignored = 0;
+    VirtualProtect(slot, sizeof(void *), oldProtection, &ignored);
+    FlushInstructionCache(GetCurrentProcess(), slot, sizeof(void *));
+    g_hookSlots.push_back({slot,
+                           reinterpret_cast<void *>(g_styleDrawItemTextVtableOriginal),
+                           reinterpret_cast<void *>(&hookedStyleDrawItemText)});
+    hookLog("StyleItemTextHook: vtable patched class=%s slot=%zu original=%p",
+            style->metaObject() ? style->metaObject()->className() : "?",
+            drawItemTextSlot,
+            reinterpret_cast<void *>(g_styleDrawItemTextVtableOriginal));
+    return true;
+}
+
+using REPutStringViewFn = void (*)(void *, void *, const void *, void *);
+using REPutMultiLineFn = void (*)(void *, const char *);
+REPutStringViewFn g_rePutStringView = nullptr;
+REPutMultiLineFn g_rePutMultiLine = nullptr;
+
+void hookedREPutStringView(void *self, void *font, const void *view, void *transform) {
+    if (view) {
+        const char *const *v = static_cast<const char *const *>(view);
+        const char *start = v[0];
+        const char *end = v[1];
+        if (start && end && end > start && *start) {
+            const int len = static_cast<int>(end - start);
+            hookLog("REPUTSTRINGVIEW: '%.*s'", len, start);
+        }
+    }
+    if (g_rePutStringView)
+        g_rePutStringView(self, font, view, transform);
+}
+
+void hookedREPutMultiLine(void *self, const char *text) {
+    if (text && *text)
+        hookLog("REPUTMULTILINE: '%s'", text);
+    if (g_rePutMultiLine)
+        g_rePutMultiLine(self, text);
+}
+
+using REPutStringFn = void (*)(void *, const char *);
+using REPutString2Fn = void (*)(void *, const char *, const char *);
+using REPutStringFontFn = void (*)(void *, void *, const char *, const char *, void *);
+REPutStringFn g_rePutString = nullptr;
+REPutString2Fn g_rePutString2 = nullptr;
+REPutStringFontFn g_rePutStringFont = nullptr;
+
+void hookedREPutString(void *self, const char *text) {
+    if (text && *text)
+        hookLog("REPUTSTRING: '%s'", text);
+    if (g_rePutString)
+        g_rePutString(self, text);
+}
+
+void hookedREPutString2(void *self, const char *text, const char *text2) {
+    if (text && *text)
+        hookLog("REPUTSTRING2: '%s'", text);
+    if (g_rePutString2)
+        g_rePutString2(self, text, text2);
+}
+
+void hookedREPutStringFont(void *self, void *font, const char *text,
+                           const char *text2, void *transform) {
+    if (text && *text)
+        hookLog("REPUTSTRINGFONT: '%s'", text);
+    if (g_rePutStringFont)
+        g_rePutStringFont(self, font, text, text2, transform);
+}
+
+void installReputStringHooks() {
+    HMODULE re = GetModuleHandleW(L"libRE.dll");
+    if (!re)
+        return;
+    void *put = reinterpret_cast<void *>(GetProcAddress(re,
+        "?putString@RE_RenderUI@@QEAAXPEBD@Z"));
+    void *put2 = reinterpret_cast<void *>(GetProcAddress(re,
+        "?putString@RE_RenderUI@@QEAAXPEBD0@Z"));
+    void *putFont = reinterpret_cast<void *>(GetProcAddress(re,
+        "?putString@RE_RenderUI@@QEAAXAEAVRE_Font@@PEBD1PEAVtransform@UT_Unicode@@@Z"));
+    if (put && !g_rePutString) {
+        g_rePutString = reinterpret_cast<REPutStringFn>(put);
+        for (HMODULE mod : loadedModules())
+            if (mod != g_moduleHandle)
+                replaceImportInModule(mod, g_hookSlots, put,
+                                      reinterpret_cast<void *>(&hookedREPutString));
+    }
+    if (put2 && !g_rePutString2) {
+        g_rePutString2 = reinterpret_cast<REPutString2Fn>(put2);
+        for (HMODULE mod : loadedModules())
+            if (mod != g_moduleHandle)
+                replaceImportInModule(mod, g_hookSlots, put2,
+                                      reinterpret_cast<void *>(&hookedREPutString2));
+    }
+    if (putFont && !g_rePutStringFont) {
+        g_rePutStringFont = reinterpret_cast<REPutStringFontFn>(putFont);
+        for (HMODULE mod : loadedModules())
+            if (mod != g_moduleHandle)
+                replaceImportInModule(mod, g_hookSlots, putFont,
+                                      reinterpret_cast<void *>(&hookedREPutStringFont));
+    }
+      void *putView = reinterpret_cast<void *>(GetProcAddress(re,
+          "?putString@RE_RenderUI@@QEAAXAEAVRE_Font@@AEBVUT_StringView@@PEAVtransform@UT_Unicode@@@Z"));
+      void *putMulti = reinterpret_cast<void *>(GetProcAddress(re,
+          "?putMultiLineString@RE_RenderUI@@QEAAXPEBD@Z"));
+      if (putView && !g_rePutStringView) {
+          g_rePutStringView = reinterpret_cast<REPutStringViewFn>(putView);
+          for (HMODULE mod : loadedModules())
+              if (mod != g_moduleHandle)
+                  replaceImportInModule(mod, g_hookSlots, putView,
+                                        reinterpret_cast<void *>(&hookedREPutStringView));
+      }
+      if (putMulti && !g_rePutMultiLine) {
+          g_rePutMultiLine = reinterpret_cast<REPutMultiLineFn>(putMulti);
+          for (HMODULE mod : loadedModules())
+              if (mod != g_moduleHandle)
+                  replaceImportInModule(mod, g_hookSlots, putMulti,
+                                        reinterpret_cast<void *>(&hookedREPutMultiLine));
+      }
+    hookLog("installReputStringHooks: put=%p put2=%p putFont=%p putView=%p putMulti=%p", put, put2, putFont, putView, putMulti);
+}
+
+using QSGAddTextLayoutFn = void (*)(void *, const QPointF &, const QTextLayout *,
+                                       int, int, int, int);
+using QSGAddTextDocumentFn = void (*)(void *, const QPointF &, const QTextDocument *,
+                                      int, int);
+QSGAddTextLayoutFn g_qsgAddTextLayout = nullptr;
+QSGAddTextDocumentFn g_qsgAddTextDocument = nullptr;
+
+void hookedQSGAddTextLayout(void *self, const QPointF &pos, const QTextLayout *layout,
+                            int a, int b, int c, int d) {
+    if (layout) {
+        const QString txt = layout->text();
+        if (!txt.isEmpty())
+            hookLog("QSGTEXTLAYOUT: '%s'", txt.left(200).toUtf8().constData());
+    }
+    if (g_qsgAddTextLayout)
+        g_qsgAddTextLayout(self, pos, layout, a, b, c, d);
+}
+
+void hookedQSGAddTextDocument(void *self, const QPointF &pos, const QTextDocument *doc,
+                              int a, int b) {
+    if (doc) {
+        const QString txt = doc->toPlainText();
+        if (!txt.isEmpty())
+            hookLog("QSGTEXTDOC: '%s'", txt.left(200).toUtf8().constData());
+    }
+    if (g_qsgAddTextDocument)
+        g_qsgAddTextDocument(self, pos, doc, a, b);
+}
+
+void installQSGTextNodeHooks() {
+    HMODULE quick = GetModuleHandleW(L"Qt6Quick.dll");
+    if (!quick)
+        return;
+    void *layoutFn = reinterpret_cast<void *>(GetProcAddress(quick,
+        "?addTextLayout@QSGTextNode@@QEAAXVQPointF@@PEAVQTextLayout@@HHHH@Z"));
+    void *docFn = reinterpret_cast<void *>(GetProcAddress(quick,
+        "?addTextDocument@QSGTextNode@@QEAAXVQPointF@@PEAVQTextDocument@@HH@Z"));
+    if (layoutFn && !g_qsgAddTextLayout) {
+        g_qsgAddTextLayout = reinterpret_cast<QSGAddTextLayoutFn>(layoutFn);
+        for (HMODULE mod : loadedModules())
+            if (mod != g_moduleHandle)
+                replaceImportInModule(mod, g_hookSlots, layoutFn,
+                                      reinterpret_cast<void *>(&hookedQSGAddTextLayout));
+    }
+    if (docFn && !g_qsgAddTextDocument) {
+        g_qsgAddTextDocument = reinterpret_cast<QSGAddTextDocumentFn>(docFn);
+        for (HMODULE mod : loadedModules())
+            if (mod != g_moduleHandle)
+                replaceImportInModule(mod, g_hookSlots, docFn,
+                                      reinterpret_cast<void *>(&hookedQSGAddTextDocument));
+    }
+    hookLog("installQSGTextNodeHooks: layout=%p doc=%p", layoutFn, docFn);
+}
+
+struct UtStringHolderView {
+    const char *data;
+    int32_t length;
+    uint32_t hash;
+};
+
+using UIStringListAddStringFn = int (*)(void *, const void *, bool);
+UIStringListAddStringFn g_uiRichAddString = nullptr;
+UIStringListAddStringFn g_uiStringAddString = nullptr;
+
+int hookedUIRichAddString(void *self, const void *holder, bool flag) {
+    if (holder) {
+        const auto *h = static_cast<const UtStringHolderView *>(holder);
+        if (h->data && h->length > 0)
+            hookLog("UIRICHSTRING: '%.*s'", h->length, h->data);
+    }
+    return g_uiRichAddString(self, holder, flag);
+}
+
+int hookedUIStringAddString(void *self, const void *holder, bool flag) {
+    if (holder) {
+        const auto *h = static_cast<const UtStringHolderView *>(holder);
+        if (h->data && h->length > 0)
+            hookLog("UILISTSTRING: '%.*s'", h->length, h->data);
+    }
+    return g_uiStringAddString(self, holder, flag);
+}
+
+void installUIStringListHooks() {
+    HMODULE ui = GetModuleHandleW(L"libUI.dll");
+    if (!ui)
+        return;
+    void *rich = reinterpret_cast<void *>(GetProcAddress(ui,
+        "?addString@UI_RichStringList@@UEAAHAEBVUT_StringHolder@@_N@Z"));
+    void *plain = reinterpret_cast<void *>(GetProcAddress(ui,
+        "?addString@UI_StringList@@UEAAHAEBVUT_StringHolder@@_N@Z"));
+    if (rich && !g_uiRichAddString) {
+        g_uiRichAddString = reinterpret_cast<UIStringListAddStringFn>(rich);
+        for (HMODULE mod : loadedModules())
+            if (mod != g_moduleHandle)
+                replaceImportInModule(mod, g_hookSlots, rich,
+                                      reinterpret_cast<void *>(&hookedUIRichAddString));
+    }
+    if (plain && !g_uiStringAddString) {
+        g_uiStringAddString = reinterpret_cast<UIStringListAddStringFn>(plain);
+        for (HMODULE mod : loadedModules())
+            if (mod != g_moduleHandle)
+                replaceImportInModule(mod, g_hookSlots, plain,
+                                      reinterpret_cast<void *>(&hookedUIStringAddString));
+    }
+    hookLog("installUIStringListHooks: rich=%p plain=%p", rich, plain);
+}
+
+struct UtStringArrayView {
+    UtStringHolderView *items;
+    uint64_t capacity;
+    int64_t size;
+};
+
+using UIStringListCtorFn = void *(*)(void *, const void *);
+using UIStringListInitFn = void (*)(void *, const void *);
+UIStringListCtorFn g_uiRichCtor = nullptr;
+UIStringListCtorFn g_uiPlainCtor = nullptr;
+UIStringListInitFn g_uiPlainInit = nullptr;
+
+void logUtStringArray(const void *arrayRef, const char *tag) {
+    if (!arrayRef) return;
+    const auto *arr = static_cast<const UtStringArrayView *>(arrayRef);
+    if (!arr->items || arr->size <= 0)
+        return;
+    const int64_t n = arr->size > 100 ? 100 : arr->size;
+    for (int64_t i = 0; i < n; ++i) {
+        const auto &h = arr->items[i];
+        if (h.data && h.length > 0)
+            hookLog("%s[%lld]: '%.*s'", tag, (long long)i, h.length, h.data);
+    }
+}
+
+void *hookedUIRichCtor(void *self, const void *arrayRef) {
+    logUtStringArray(arrayRef, "UIRICHARRAY");
+    return g_uiRichCtor(self, arrayRef);
+}
+
+void *hookedUIPlainCtor(void *self, const void *arrayRef) {
+    logUtStringArray(arrayRef, "UIPLAINARRAY");
+    return g_uiPlainCtor(self, arrayRef);
+}
+
+void hookedUIPlainInit(void *self, const void *arrayRef) {
+    logUtStringArray(arrayRef, "UIPLAININIT");
+    g_uiPlainInit(self, arrayRef);
+}
+
+void installUIStringArrayHooks() {
+    HMODULE ui = GetModuleHandleW(L"libUI.dll");
+    if (!ui)
+        return;
+    void *richCtor = reinterpret_cast<void *>(GetProcAddress(ui,
+        "??0UI_RichStringList@@QEAA@PEBVUT_StringArray@@@Z"));
+    void *plainCtor = reinterpret_cast<void *>(GetProcAddress(ui,
+        "??0UI_StringList@@QEAA@PEBVUT_StringArray@@@Z"));
+    void *plainInit = reinterpret_cast<void *>(GetProcAddress(ui,
+        "?init@UI_StringList@@AEAAXPEBVUT_StringArray@@@Z"));
+    if (richCtor && !g_uiRichCtor) {
+        g_uiRichCtor = reinterpret_cast<UIStringListCtorFn>(richCtor);
+        for (HMODULE mod : loadedModules())
+            if (mod != g_moduleHandle)
+                replaceImportInModule(mod, g_hookSlots, richCtor,
+                                      reinterpret_cast<void *>(&hookedUIRichCtor));
+    }
+    if (plainCtor && !g_uiPlainCtor) {
+        g_uiPlainCtor = reinterpret_cast<UIStringListCtorFn>(plainCtor);
+        for (HMODULE mod : loadedModules())
+            if (mod != g_moduleHandle)
+                replaceImportInModule(mod, g_hookSlots, plainCtor,
+                                      reinterpret_cast<void *>(&hookedUIPlainCtor));
+    }
+    if (plainInit && !g_uiPlainInit) {
+        g_uiPlainInit = reinterpret_cast<UIStringListInitFn>(plainInit);
+        for (HMODULE mod : loadedModules())
+            if (mod != g_moduleHandle)
+                replaceImportInModule(mod, g_hookSlots, plainInit,
+                                      reinterpret_cast<void *>(&hookedUIPlainInit));
+    }
+    hookLog("installUIStringArrayHooks: richCtor=%p plainCtor=%p plainInit=%p",
+            richCtor, plainCtor, plainInit);
+}
+
+using UITextCtorFn = void *(*)(void *, const char *, int);
+UITextCtorFn g_uiTextCtor = nullptr;
+UITextCtorFn g_uiIconTextCtor = nullptr;
+
+using UITextPaintFn = void (*)(void *, QStylePainter *, const QRect &, void *);
+using UITextGetTextFn = const char *(*)(const void *);
+using UITextSetTextFn = void (*)(void *, const char *);
+UITextPaintFn g_uiTextPaint = nullptr;
+UITextGetTextFn g_uiTextGetText = nullptr;
+UITextSetTextFn g_uiTextSetText = nullptr;
+UITextPaintFn g_uiTableTextPaint = nullptr;
+UITextPaintFn g_uiTableIconTextPaint = nullptr;
+std::atomic<int> g_uiTextPaintHitCount{0};
+
+void paintTranslatedUIText(void *self, QStylePainter *painter,
+                           const QRect &rect, void *data,
+                           UITextPaintFn originalPaint, const char *tag) {
+    if (!originalPaint || !g_uiTextGetText || !g_uiTextSetText || !self) {
+        if (originalPaint)
+            originalPaint(self, painter, rect, data);
+        return;
+    }
+
+    const char *source = g_uiTextGetText(self);
+    if (!source || !*source) {
+        originalPaint(self, painter, rect, data);
+        return;
+    }
+
+    const std::string original(source);
+    const bool previous = g_allowHoudiniUiText;
+    g_allowHoudiniUiText = true;
+    const QString translated = displayTranslation(QString::fromUtf8(source));
+    g_allowHoudiniUiText = previous;
+    if (translated.isEmpty()) {
+        originalPaint(self, painter, rect, data);
+        return;
+    }
+
+    const QByteArray utf8 = translated.toUtf8();
+    const int hit = ++g_uiTextPaintHitCount;
+    if (hit <= 500)
+        hookLog("%s[%d]: '%s'", tag, hit, original.c_str());
+    g_uiTextSetText(self, utf8.constData());
+    originalPaint(self, painter, rect, data);
+    g_uiTextSetText(self, original.c_str());
+}
+
+void hookedUITextPaint(void *self, QStylePainter *painter,
+                       const QRect &rect, void *data) {
+    paintTranslatedUIText(self, painter, rect, data, g_uiTextPaint,
+                          "UITEXTPAINTHIT");
+}
+
+void hookedUITableTextPaint(void *self, QStylePainter *painter,
+                            const QRect &rect, void *data) {
+    paintTranslatedUIText(self, painter, rect, data, g_uiTableTextPaint,
+                          "UITABLETEXTHIT");
+}
+
+void hookedUITableIconTextPaint(void *self, QStylePainter *painter,
+                                const QRect &rect, void *data) {
+    paintTranslatedUIText(self, painter, rect, data, g_uiTableIconTextPaint,
+                          "UITABLEICONTEXTHIT");
+}
+
+bool patchUITextPaintVtable(HMODULE ui, const char *vtableSymbol,
+                           const char *paintSymbol, void *hook,
+                           UITextPaintFn &original, const char *tag) {
+    void **vtable = reinterpret_cast<void **>(GetProcAddress(ui, vtableSymbol));
+    void *paint = reinterpret_cast<void *>(GetProcAddress(ui, paintSymbol));
+    if (!vtable || !paint) {
+        hookLog("%s: missing vtable=%p paint=%p", tag, vtable, paint);
+        return false;
+    }
+
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(vtable, &mbi, sizeof(mbi)) != sizeof(mbi))
+        return false;
+    const auto end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) +
+                     static_cast<uintptr_t>(mbi.RegionSize);
+    const auto start = reinterpret_cast<uintptr_t>(vtable);
+    const size_t available = end > start
+        ? static_cast<size_t>((end - start) / sizeof(void *)) : 0;
+    const size_t limit = (std::min)(available, size_t{256});
+    for (size_t i = 0; i < limit; ++i) {
+        if (vtable[i] == hook)
+            return true;
+        if (vtable[i] != paint)
+            continue;
+
+        original = reinterpret_cast<UITextPaintFn>(paint);
+        DWORD oldProtection = 0;
+        if (!VirtualProtect(&vtable[i], sizeof(void *), PAGE_READWRITE,
+                            &oldProtection))
+            return false;
+        vtable[i] = hook;
+        DWORD ignored = 0;
+        VirtualProtect(&vtable[i], sizeof(void *), oldProtection, &ignored);
+        FlushInstructionCache(GetCurrentProcess(), &vtable[i], sizeof(void *));
+        g_hookSlots.push_back({&vtable[i], paint, hook});
+        hookLog("%s: vtable patched slot=%zu", tag, i);
+        return true;
+    }
+    hookLog("%s: paint slot not found", tag);
+    return false;
+}
+
+bool installUITextPaintHook() {
+    HMODULE ui = GetModuleHandleW(L"libUI.dll");
+    if (!ui)
+        return false;
+    void **vtable = reinterpret_cast<void **>(GetProcAddress(ui,
+        "??_7UI_Text@@6B@"));
+    void *paint = reinterpret_cast<void *>(GetProcAddress(ui,
+        "?paint@UI_Text@@UEAAXAEAVQStylePainter@@AEBVQRect@@PEAX@Z"));
+    void *getText = reinterpret_cast<void *>(GetProcAddress(ui,
+        "?getText@UI_Text@@UEBAPEBDXZ"));
+    void *setText = reinterpret_cast<void *>(GetProcAddress(ui,
+        "?setText@UI_Text@@QEAAXPEBD@Z"));
+    if (!vtable || !paint || !getText || !setText) {
+        hookLog("UITextPaintHook: missing vtable=%p paint=%p get=%p set=%p",
+                vtable, paint, getText, setText);
+        return false;
+    }
+    g_uiTextPaint = reinterpret_cast<UITextPaintFn>(paint);
+    g_uiTextGetText = reinterpret_cast<UITextGetTextFn>(getText);
+    g_uiTextSetText = reinterpret_cast<UITextSetTextFn>(setText);
+
+    // SI_Tree calls UI_Text::paint directly through libSI.dll's import table,
+    // not through UI_Text's vtable. Patch those direct callers as well; the
+    // callback and temporary text substitution remain exactly the same.
+    for (HMODULE mod : loadedModules()) {
+        if (mod == g_moduleHandle)
+            continue;
+        if (replaceImportInModule(mod, g_hookSlots, paint,
+                                  reinterpret_cast<void *>(&hookedUITextPaint)))
+            hookLog("UITextPaintHook: IAT patched %S",
+                    moduleBaseName(mod).c_str());
+    }
+
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (VirtualQuery(vtable, &mbi, sizeof(mbi)) != sizeof(mbi))
+        return false;
+    const auto end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) +
+                     static_cast<uintptr_t>(mbi.RegionSize);
+    const auto start = reinterpret_cast<uintptr_t>(vtable);
+    const size_t available = end > start
+        ? static_cast<size_t>((end - start) / sizeof(void *)) : 0;
+    const size_t limit = (std::min)(available, size_t{256});
+    for (size_t i = 0; i < limit; ++i) {
+        if (vtable[i] == reinterpret_cast<void *>(&hookedUITextPaint))
+            return true;
+        if (vtable[i] != paint)
+            continue;
+
+        DWORD oldProtection = 0;
+        if (!VirtualProtect(&vtable[i], sizeof(void *), PAGE_READWRITE,
+                            &oldProtection))
+            return false;
+        vtable[i] = reinterpret_cast<void *>(&hookedUITextPaint);
+        DWORD ignored = 0;
+        VirtualProtect(&vtable[i], sizeof(void *), oldProtection, &ignored);
+        FlushInstructionCache(GetCurrentProcess(), &vtable[i], sizeof(void *));
+        g_hookSlots.push_back({&vtable[i], paint,
+                               reinterpret_cast<void *>(&hookedUITextPaint)});
+        hookLog("UITextPaintHook: vtable patched slot=%zu", i);
+        return true;
+    }
+    hookLog("UITextPaintHook: paint slot not found");
+    return false;
+}
+
+void installUITableTextPaintHooks() {
+    HMODULE ui = GetModuleHandleW(L"libUI.dll");
+    if (!ui)
+        return;
+    patchUITextPaintVtable(ui,
+        "??_7?$UI_TableListEntryBase@VUI_Text@@@@6BUI_Text@@@",
+        "?paint@?$UI_TableListEntryBase@VUI_Text@@@@UEAAXAEAVQStylePainter@@AEBVQRect@@PEAX@Z",
+        reinterpret_cast<void *>(&hookedUITableTextPaint),
+        g_uiTableTextPaint, "UITableTextPaintHook");
+    patchUITextPaintVtable(ui,
+        "??_7?$UI_TableListEntryBase@VUI_IconText@@@@6BUI_IconText@@@",
+        "?paint@?$UI_TableListEntryBase@VUI_IconText@@@@UEAAXAEAVQStylePainter@@AEBVQRect@@PEAX@Z",
+        reinterpret_cast<void *>(&hookedUITableIconTextPaint),
+        g_uiTableIconTextPaint, "UITableIconTextPaintHook");
+}
+
+void *hookedUITextCtor(void *self, const char *text, int justification) {
+    if (text && *text)
+        hookLog("UITEXT: '%s'", text);
+    return g_uiTextCtor(self, text, justification);
+}
+
+void *hookedUIIconTextCtor(void *self, const char *text, int justification) {
+    if (text && *text)
+        hookLog("UIICONTEXT: '%s'", text);
+    return g_uiIconTextCtor(self, text, justification);
+}
+
+using REPaintEventFn = void (*)(void *, QPaintEvent *);
+REPaintEventFn g_origREPaintEvent = nullptr;
+
+void hookedREPaintEvent(void *self, QPaintEvent *ev) {
+    if (self) {
+        auto *obj = static_cast<QObject *>(self);
+        if (obj->metaObject())
+            hookLog("REPAINT: class=%s", obj->metaObject()->className());
+    }
+    if (g_origREPaintEvent)
+        g_origREPaintEvent(self, ev);
+}
+
+void installREPainterPaintEventHook(QWidget *w) {
+    if (!w || !w->metaObject())
+        return;
+    const QString cls = QString::fromLatin1(w->metaObject()->className());
+    if (!cls.contains(QStringLiteral("RE_QPainterDrawable")))
+        return;
+    hookLog("REPAINTCANDIDATE: class=%s", qPrintable(cls));
+    if (w->property("qt_chinese_repaint_hooked").toBool())
+        return;
+    HMODULE re = GetModuleHandleW(L"libRE.dll");
+    if (!re) {
+        hookLog("REPAINTCANDIDATE: libRE.dll missing");
+        return;
+    }
+    void *orig = reinterpret_cast<void *>(GetProcAddress(re,
+        "?paintEvent@RE_QPainterDrawable@@MEAAXPEAVQPaintEvent@@@Z"));
+    if (!orig) {
+        hookLog("REPAINTCANDIDATE: paintEvent symbol missing");
+        return;
+    }
+    void **vtable = *reinterpret_cast<void ***>(w);
+    bool found = false;
+    for (int i = 0; i < 128; ++i) {
+        if (vtable[i] == orig) {
+            found = true;
+            DWORD oldProtect = 0;
+            if (VirtualProtect(&vtable[i], sizeof(void *), PAGE_READWRITE, &oldProtect)) {
+                g_origREPaintEvent = reinterpret_cast<REPaintEventFn>(orig);
+                vtable[i] = reinterpret_cast<void *>(&hookedREPaintEvent);
+                VirtualProtect(&vtable[i], sizeof(void *), oldProtect, &oldProtect);
+                FlushInstructionCache(GetCurrentProcess(), &vtable[i], sizeof(void *));
+                w->setProperty("qt_chinese_repaint_hooked", true);
+                hookLog("REPAINTHOOK: vtable[%d] hooked class=%s", i, qPrintable(cls));
+            }
+            break;
+        }
+    }
+}
+
+void installUITextCtorHooks() {
+    HMODULE ui = GetModuleHandleW(L"libUI.dll");
+    if (!ui)
+        return;
+    void *textCtor = reinterpret_cast<void *>(GetProcAddress(ui,
+        "??0UI_Text@@QEAA@PEBDW4UI_Justification@@@Z"));
+    void *iconTextCtor = reinterpret_cast<void *>(GetProcAddress(ui,
+        "??0UI_IconText@@QEAA@PEBDW4UI_Justification@@@Z"));
+    if (textCtor && !g_uiTextCtor) {
+        g_uiTextCtor = reinterpret_cast<UITextCtorFn>(textCtor);
+        for (HMODULE mod : loadedModules())
+            if (mod != g_moduleHandle)
+                replaceImportInModule(mod, g_hookSlots, textCtor,
+                                      reinterpret_cast<void *>(&hookedUITextCtor));
+    }
+    if (iconTextCtor && !g_uiIconTextCtor) {
+        g_uiIconTextCtor = reinterpret_cast<UITextCtorFn>(iconTextCtor);
+        for (HMODULE mod : loadedModules())
+            if (mod != g_moduleHandle)
+                replaceImportInModule(mod, g_hookSlots, iconTextCtor,
+                                      reinterpret_cast<void *>(&hookedUIIconTextCtor));
+    }
+    hookLog("installUITextCtorHooks: text=%p iconText=%p", textCtor, iconTextCtor);
+}
+
 void patchDrawTextModules() {
     if (!g_hooksInstalled)
         return;
@@ -1296,6 +2049,38 @@ bool eventFilter(QObject *object, QEvent *event) override {
                 }
             }
         }
+          if (auto *newWidget = qobject_cast<QWidget *>(object)) {
+              if (type == QEvent::Show || type == QEvent::Polish || type == QEvent::ChildAdded) {
+                  const QMetaObject *meta = newWidget->metaObject();
+                  if (meta) {
+                      const QString cls = QString::fromLatin1(meta->className());
+                      if (!g_seenWidgetClasses.contains(cls)) {
+                          g_seenWidgetClasses.insert(cls, true);
+                          hookLog("NEWWIDGET: class='%s' visible=%d",
+                                  qPrintable(cls), newWidget->isVisible() ? 1 : 0);
+                      }
+                  }
+              }
+          }
+          if (qgetenv("HOUDINI_CHINESE_DUMP_UI") == QByteArrayLiteral("1")) {
+          if (auto *repaintWidget = qobject_cast<QWidget *>(object)) {
+              if (type == QEvent::Show || type == QEvent::Polish)
+                  installREPainterPaintEventHook(repaintWidget);
+          }
+              if (type == QEvent::Show || type == QEvent::Polish || type == QEvent::ChildAdded) {
+                  if (auto *widget = qobject_cast<QWidget *>(object)) {
+                      const QMetaObject *meta = widget->metaObject();
+                      if (meta)
+                          hookLog("UIWIDGET: class='%s' name='%s' visible=%d parent='%s'",
+                                  meta->className(),
+                                  qPrintable(widget->objectName()),
+                                  widget->isVisible() ? 1 : 0,
+                                  widget->parentWidget() && widget->parentWidget()->metaObject()
+                                      ? widget->parentWidget()->metaObject()->className()
+                                      : "");
+                  }
+              }
+          }
         if (type == QEvent::Show || type == QEvent::Polish ||
             type == QEvent::LayoutRequest || type == QEvent::ActionAdded) {
             if (auto *widget = qobject_cast<QWidget *>(object)) {
@@ -1325,6 +2110,28 @@ BOOL CALLBACK ForceRepaintWindow(HWND hwnd, LPARAM) {
 
 void forceMainWindowRepaint() {
     EnumWindows(ForceRepaintWindow, 0);
+}
+
+void dumpWidgetClasses() {
+    if (qgetenv("HOUDINI_CHINESE_DUMP_UI") != QByteArrayLiteral("1"))
+        return;
+    hookLog("DUMP_UI: begin");
+    const QWidgetList widgets = QApplication::allWidgets();
+    for (QWidget* w : widgets) {
+        if (!w) continue;
+        const QMetaObject* meta = w->metaObject();
+        hookLog("DUMP_UI: class='%s' name='%s' visible=%d window=%d parent='%s'",
+                meta ? meta->className() : "?",
+                qPrintable(w->objectName()),
+                w->isVisible() ? 1 : 0,
+                w->isWindow() ? 1 : 0,
+                w->parentWidget()
+                    ? (w->parentWidget()->metaObject()
+                        ? w->parentWidget()->metaObject()->className()
+                        : "?")
+                    : "");
+    }
+    hookLog("DUMP_UI: end count=%d", widgets.size());
 }
 
 void installRefreshFilter() {
@@ -1375,6 +2182,10 @@ void runOnGuiThread(QApplication *app) {
     hookLog("runOnGuiThread: dictionaries loaded, calling installHooks");
     installHooks();
     hookLog("runOnGuiThread: installHooks returned");
+    installQTextLayoutDrawHook();
+    hookLog("runOnGuiThread: installQTextLayoutDrawHook returned");
+    installStyleItemTextHook();
+    hookLog("runOnGuiThread: installStyleItemTextHook returned");
     installFontMeasurementHooks();
     hookLog("runOnGuiThread: installFontMeasurementHooks returned");
     installNodeTextHooks();
@@ -1389,6 +2200,20 @@ void runOnGuiThread(QApplication *app) {
 #endif
     installNodeRenderTextHooks();
     hookLog("runOnGuiThread: installNodeRenderTextHooks returned");
+    installReputStringHooks();
+    hookLog("runOnGuiThread: installReputStringHooks returned");
+    installQSGTextNodeHooks();
+    hookLog("runOnGuiThread: installQSGTextNodeHooks returned");
+    installUIStringListHooks();
+    hookLog("runOnGuiThread: installUIStringListHooks returned");
+    installUIStringArrayHooks();
+    hookLog("runOnGuiThread: installUIStringArrayHooks returned");
+    installUITextCtorHooks();
+    hookLog("runOnGuiThread: installUITextCtorHooks returned");
+    installUITextPaintHook();
+    hookLog("runOnGuiThread: installUITextPaintHook returned");
+    installUITableTextPaintHooks();
+    hookLog("runOnGuiThread: installUITableTextPaintHooks returned");
     // Phase 2: keep an event filter for UI objects and layouts created later.
     installRefreshFilter();
 
@@ -1413,6 +2238,15 @@ void runOnGuiThread(QApplication *app) {
             installFontDeferHook();
 #endif
             installNodeRenderTextHooks();
+              installQTextLayoutDrawHook();
+              installStyleItemTextHook();
+              installUIStringListHooks();
+              installUIStringArrayHooks();
+              installUITextCtorHooks();
+              installUITextPaintHook();
+              installUITableTextPaintHooks();
+              installReputStringHooks();
+              installQSGTextNodeHooks();
         });
         timer->start();
         QTimer::singleShot(HoudiniHookLifecycle::kDeferredScanWindowMs, app,

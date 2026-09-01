@@ -16,6 +16,6 @@ constexpr int kDeferredScanWindowMs = 60000;
 // GUI-thread installation and Qt lifecycle events cover normal Houdini use.
 // Enable only for a Houdini version or plug-in that loads UI modules late while
 // bypassing the relevant Qt events. The fallback code is intentionally kept.
-constexpr bool kEnableDeferredPolling = false;
+constexpr bool kEnableDeferredPolling = true;
 
 } // namespace HoudiniHookLifecycle
