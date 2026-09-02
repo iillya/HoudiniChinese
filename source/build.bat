@@ -11,6 +11,7 @@ set "ROOT=%~dp0.."
 set "CPP=%ROOT%\source"
 set "OUT=%ROOT%\build\out"
 set "OBJDIR=%ROOT%\build\obj"
+set "HFS=C:\Program Files\Side Effects Software\Houdini 22.0.368"
 
 rem Qt 6 SDK (shared) - must be ABI-compatible with the Houdini Qt build.
 set "QT=%QT6_BASELINE%"
@@ -19,6 +20,10 @@ if not exist "%QT%\lib\Qt6Core.lib" set "QT=%ROOT%\third_party\qt6sdk"
 if not exist "%QT%\lib\Qt6Core.lib" (
     echo [ERROR] Qt 6 x64 MSVC SDK not found.
     echo Expected %ROOT%\..\_ThirdParty\Qt\6.8.3\msvc2022_64
+    exit /b 1
+)
+if not exist "%HFS%\toolkit\include\UI\UI_Event.h" (
+    echo [ERROR] Houdini 22.0.368 HDK headers not found.
     exit /b 1
 )
 
@@ -58,7 +63,12 @@ if errorlevel 1 exit /b 1
 
 echo === Compiling hook DLL (Qt6) ===
 cl /nologo /O2 /W4 /WX /c /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 ^
+   /DAMD64 /DSIZEOF_VOID_P=8 /DSESI_LITTLE_ENDIAN /DSWAP_BITFIELDS ^
+   /DWIN32 /D_WIN32_WINNT=0x0600 /DNOMINMAX /DSTRICT /DWIN32_LEAN_AND_MEAN ^
+   /DQT_NO_KEYWORDS /D_CRT_SECURE_NO_DEPRECATE /D_CRT_NONSTDC_NO_DEPRECATE ^
+   /D_SCL_SECURE_NO_WARNINGS /DHBOOST_ALL_NO_LIB /DUSE_QT6=1 ^
    /I"%QT%\include" ^
+   /external:I"%HFS%\toolkit\include" /external:W0 ^
    /I"%CPP%\detours" ^
    "%CPP%\hook.cpp" ^
    /Fo"%OBJDIR%\hook.obj"
@@ -67,9 +77,11 @@ if errorlevel 1 exit /b 1
 link /nologo /DLL "%OBJDIR%\hook.obj" ^
    /OUT:"%OUT%\HoudiniChineseHook.dll" ^
    /IMPLIB:"%OBJDIR%\HoudiniChineseHook.lib" ^
+   /LIBPATH:"%HFS%\custom\houdini\dsolib" ^
    "%OBJDIR%\detours.lib" ^
+   libUT.lib ^
    "%QT%\lib\Qt6Core.lib" "%QT%\lib\Qt6Gui.lib" "%QT%\lib\Qt6Widgets.lib" ^
-   user32.lib shell32.lib psapi.lib version.lib
+   user32.lib psapi.lib version.lib
 if errorlevel 1 exit /b 1
 
 echo === Staging Houdini plugin ===

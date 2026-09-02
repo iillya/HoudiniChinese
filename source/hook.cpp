@@ -4,6 +4,8 @@
 // Qt and Houdini DLLs already loaded by the host.
 #include <QtCore/QCoreApplication>
 #include <QtCore/QAbstractEventDispatcher>
+#include <QtCore/QAbstractNativeEventFilter>
+#include <QtCore/QByteArray>
 #include <QtCore/QEvent>
 #include <QtCore/QTimer>
 #include <QtCore/QFile>
@@ -17,6 +19,7 @@
 #include <QtCore/QThread>
 #include <QtCore/QVariant>
 #include <QtCore/QList>
+#include <QtCore/QUrl>
 #include <QtGui/QPainter>
 #include <QtGui/QFontMetrics>
 #include <QtGui/QFontMetricsF>
@@ -27,6 +30,8 @@
 #include <QtGui/QTextItem>
 #include <QtGui/QPalette>
 #include <QtGui/QWindow>
+#include <QtGui/QMouseEvent>
+#include <QtGui/QDesktopServices>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QCommonStyle>
 #include <QtWidgets/QLayout>
@@ -43,12 +48,15 @@
 #include <QtWidgets/QPlainTextEdit>
 
 #include <windows.h>
-#include <shellapi.h>
 #include <psapi.h>
 #include <tlhelp32.h>
 
 #include "hook_lifecycle.h"
+#include "hotkey_settings.h"
 #include "detours/detours.h"
+
+#include <UI/UI_Event.h>
+#include <UT/UT_StringHolder.h>
 
 #include <cwchar>
 #include <cstring>
@@ -73,8 +81,15 @@ HMODULE g_moduleHandle = nullptr;
 // hook. Formal dictionary lookup remains compiled in but is not activated yet.
 constexpr bool kCoverageMarkerMode = true;
 
+int g_toggleKey = HoudiniChineseHotkey::kDefaultKey;
+bool g_hotkeyDialogOpen = false;
+QPointer<HoudiniChineseHotkeyDialog> g_hotkeyDialog;
+QString g_hotkeyConfigPath;
+
 void forceMainWindowRepaint();
 void refreshLanguageDisplay();
+void toggleLanguage();
+void openHotkeyDialog();
 
 bool isSupportedGuiHost() {
     wchar_t path[32768] = {};
@@ -566,10 +581,24 @@ void hookedStyleDrawItemText(const QStyle *self, QPainter *painter,
         painter ? painter->device() : nullptr, text);
     g_allowHoudiniUiText = previous;
 
+    QPalette displayPalette = palette;
+    if (enabled &&
+        (text.trimmed() == QStringLiteral("HoudiniChineseAuthorLink") ||
+         text.trimmed() ==
+             QStringLiteral("Bilibili 神说要凑数汉化") ||
+         translated.trimmed() ==
+             QStringLiteral("Bilibili 神说要凑数汉化"))) {
+        const QColor linkColor(0x66, 0xAA, 0xFF);
+        displayPalette.setColor(QPalette::WindowText, linkColor);
+        displayPalette.setColor(QPalette::ButtonText, linkColor);
+        displayPalette.setColor(QPalette::Text, linkColor);
+        displayPalette.setColor(QPalette::Link, linkColor);
+    }
+
     StyleDrawItemText original = g_styleDrawItemTextVtableOriginal
         ? g_styleDrawItemTextVtableOriginal : g_styleDrawItemText;
     if (original)
-        original(self, painter, rect, flags, palette, enabled,
+        original(self, painter, rect, flags, displayPalette, enabled,
                  translated.isEmpty() ? text : translated, role);
 }
 
@@ -619,39 +648,74 @@ void hookedQTextLayoutDraw(const QTextLayout *self, QPainter *painter,
     g_qtextLayoutDraw(&layout, painter, pos, {}, clip);
 }
 
+bool isAuthorLinkPaintText(const QString &source, const QString &display) {
+    const QString sourceText = source.trimmed();
+    const QString displayText = display.trimmed();
+    return sourceText == QStringLiteral("HoudiniChineseAuthorLink") ||
+           sourceText == QStringLiteral("Bilibili 神说要凑数汉化") ||
+           displayText == QStringLiteral("Bilibili 神说要凑数汉化");
+}
 
+template <typename Draw>
+void drawWithAuthorLinkColor(QPainter *painter, const QString &source,
+                             const QString &display, Draw &&draw) {
+    if (!painter || !isAuthorLinkPaintText(source, display)) {
+        draw();
+        return;
+    }
+    painter->save();
+    painter->setPen(QColor(0x66, 0xAA, 0xFF));
+    draw();
+    painter->restore();
+}
 
 void hookedDrawPoint(QPainter *p, const QPoint &pt, const QString &text) {
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
-    g_drawPoint(p, pt, t.isEmpty() ? text : t);
+    const QString display = t.isEmpty() ? text : t;
+    drawWithAuthorLinkColor(p, text, display,
+        [&] { g_drawPoint(p, pt, display); });
 }
 void hookedDrawPointF(QPainter *p, const QPointF &pt, const QString &text) {
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
-    g_drawPointF(p, pt, t.isEmpty() ? text : t);
+    const QString display = t.isEmpty() ? text : t;
+    drawWithAuthorLinkColor(p, text, display,
+        [&] { g_drawPointF(p, pt, display); });
 }
 void hookedDrawPointF2(QPainter *p, const QPointF &pt, const QString &text, int flags, int just) {
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
-    g_drawPointF2(p, pt, t.isEmpty() ? text : t, flags, just);
+    const QString display = t.isEmpty() ? text : t;
+    drawWithAuthorLinkColor(p, text, display,
+        [&] { g_drawPointF2(p, pt, display, flags, just); });
 }
 void hookedDrawRect(QPainter *p, const QRect &r, int flags, const QString &text, QRect *br) {
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
-    g_drawRect(p, r, flags, t.isEmpty() ? text : t, br);
+    const QString display = t.isEmpty() ? text : t;
+    drawWithAuthorLinkColor(p, text, display,
+        [&] { g_drawRect(p, r, flags, display, br); });
 }
 void hookedDrawRectFOption(QPainter *p, const QRectF &r, const QString &text, const QTextOption &opt) {
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
-    g_drawRectFOption(p, r, t.isEmpty() ? text : t, opt);
+    const QString display = t.isEmpty() ? text : t;
+    drawWithAuthorLinkColor(p, text, display,
+        [&] { g_drawRectFOption(p, r, display, opt); });
 }
 void hookedDrawRectFAlign(QPainter *p, const QRectF &r, int flags, const QString &text, QRectF *br) {
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
-    g_drawRectFAlign(p, r, flags, t.isEmpty() ? text : t, br);
+    const QString display = t.isEmpty() ? text : t;
+    drawWithAuthorLinkColor(p, text, display,
+        [&] { g_drawRectFAlign(p, r, flags, display, br); });
 }
 void hookedDrawXY(QPainter *p, int x, int y, const QString &text) {
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
-    g_drawXY(p, x, y, t.isEmpty() ? text : t);
+    const QString display = t.isEmpty() ? text : t;
+    drawWithAuthorLinkColor(p, text, display,
+        [&] { g_drawXY(p, x, y, display); });
 }
 void hookedDrawXYWH(QPainter *p, int x, int y, int w, int h, int flags, const QString &text, QRect *br) {
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
-    g_drawXYWH(p, x, y, w, h, flags, t.isEmpty() ? text : t, br);
+    const QString display = t.isEmpty() ? text : t;
+    drawWithAuthorLinkColor(p, text, display,
+        [&] { g_drawXYWH(p, x, y, w, h, flags, display, br); });
 }
 
 // Network editor labels may paint through QGraphics text items instead of the
@@ -1100,6 +1164,48 @@ bool attachNativeLifecycleHook(Function &original, Function replacement) {
         : attachStartupHook(original, replacement);
 }
 
+// The r(...) field in Houdini's .ui resources is returned by
+// UI_HelpFeel::getHelpText as a temporary UT_StringHolder. Translate that
+// return value only; the cached help field on the source gadget is unchanged.
+// MSVC x64 passes the hidden return buffer in RDX and UI_DeviceEvent in R8.
+using UIHelpFeelGetTextFn = UT_StringHolder *(*)(
+    void *, UT_StringHolder *, UI_DeviceEvent *);
+UIHelpFeelGetTextFn g_uiHelpFeelGetText = nullptr;
+bool g_uiHelpFeelGetTextHookInstalled = false;
+
+UT_StringHolder *hookedUIHelpFeelGetText(void *self, UT_StringHolder *result,
+                                         UI_DeviceEvent *event) {
+    if (!g_uiHelpFeelGetText || !result)
+        return result;
+    UT_StringHolder *returned = g_uiHelpFeelGetText(self, result, event);
+    UT_StringHolder *value = returned ? returned : result;
+    const QString source = QString::fromUtf8(value->c_str());
+    const QString translated = displayTranslation(source);
+    if (!translated.isEmpty()) {
+        const QByteArray utf8 = translated.toUtf8();
+        *value = UT_StringHolder(utf8.constData(), utf8.size());
+    }
+    return returned ? returned : result;
+}
+
+bool installUIHelpFeelGetTextHook() {
+    if (g_uiHelpFeelGetTextHookInstalled)
+        return true;
+    HMODULE ui = GetModuleHandleW(L"libUI.dll");
+    if (!ui)
+        return false;
+    g_uiHelpFeelGetText = reinterpret_cast<UIHelpFeelGetTextFn>(GetProcAddress(
+        ui, "?getHelpText@UI_HelpFeel@@UEAA?AVUT_StringHolder@@"
+            "AEAVUI_DeviceEvent@@@Z"));
+    if (!g_uiHelpFeelGetText)
+        return false;
+    g_uiHelpFeelGetTextHookInstalled = attachNativeLifecycleHook(
+        g_uiHelpFeelGetText, &hookedUIHelpFeelGetText);
+    hookLog("UIHelpFeelGetTextHook: installed=%d",
+            g_uiHelpFeelGetTextHookInstalled ? 1 : 0);
+    return g_uiHelpFeelGetTextHookInstalled;
+}
+
 // ---------------------------------------------------------------------------
 // Houdini native main-menu actions. MainMenuCommon.xml can only create
 // UI_MenuBarItem submenus. For our two sentinel entries, intercept the private
@@ -1112,25 +1218,29 @@ UIMenuBarItemCtorFn g_uiMenuBarItemMenuCtor = nullptr;
 UIMenuBarItemCtorFn g_uiMenuBarItemListCtor = nullptr;
 UIMenuBarItemSelectFn g_uiMenuBarItemBeginSelect = nullptr;
 UIMenuBarItemSelectFn g_uiMenuBarItemEndSelect = nullptr;
+UIMenuBarItemSelectFn g_uiMenuBarItemBeginLocate = nullptr;
+UIMenuBarItemSelectFn g_uiMenuBarItemEndLocate = nullptr;
 std::atomic<void *> g_languageMenuBarItem{nullptr};
 std::atomic<void *> g_authorMenuBarItem{nullptr};
 std::atomic_bool g_nativeMenuHooksInstalled{false};
 std::atomic_bool g_languageRefreshScheduled{false};
+std::atomic_bool g_languageMenuHovered{false};
+std::atomic_bool g_authorMenuHovered{false};
+HCURSOR g_authorPreviousCursor = nullptr;
 bool g_menuCtorHookInstalled = false;
 bool g_listCtorHookInstalled = false;
 bool g_beginSelectHookInstalled = false;
 bool g_endSelectHookInstalled = false;
+bool g_beginLocateHookInstalled = false;
+bool g_endLocateHookInstalled = false;
 
 void rememberNativeMenuItem(void *self, const char *label) {
     if (!self || !label)
         return;
-    if (strcmp(label, "HoudiniChineseLanguageMenu") == 0) {
-        g_languageMenuBarItem.store(self);
-        hookLog("NativeMenuHooks: captured language item=%p", self);
-    } else if (strcmp(label, "HoudiniChineseAuthorLink") == 0) {
-        g_authorMenuBarItem.store(self);
-        hookLog("NativeMenuHooks: captured author item=%p", self);
-    }
+    if (strcmp(label, "HoudiniChineseLanguageMenu") == 0)
+        g_languageMenuBarItem.store(self, std::memory_order_release);
+    else if (strcmp(label, "HoudiniChineseAuthorLink") == 0)
+        g_authorMenuBarItem.store(self, std::memory_order_release);
 }
 
 void *hookedUIMenuBarItemMenuCtor(void *self, const char *label, void *menu) {
@@ -1145,46 +1255,182 @@ void *hookedUIMenuBarItemListCtor(void *self, const char *label, void *list) {
     return result;
 }
 
-bool handleNativeMenuAction(void *self) {
-    if (self == g_languageMenuBarItem.load()) {
-        const bool enabled = !g_enabled.load(std::memory_order_acquire);
-        g_enabled.store(enabled, std::memory_order_release);
-        hookLog("LanguageToggle: enabled=%d", enabled ? 1 : 0);
+void scheduleLanguageRefresh() {
+    if (auto *app = QCoreApplication::instance()) {
+        if (!g_languageRefreshScheduled.exchange(
+                true, std::memory_order_acq_rel)) {
+            QTimer::singleShot(0, app, [] {
+                g_languageRefreshScheduled.store(
+                    false, std::memory_order_release);
+                refreshLanguageDisplay();
+            });
+        }
+    } else {
+        forceMainWindowRepaint();
+    }
+}
+
+// A visible Houdini gadget help tip owns a rendered copy of getHelpText()'s
+// result. Repainting cannot change that copy. Re-enter libUI's own help-tip
+// lifecycle with its saved locate event so the active tip is rebuilt through
+// getHelpText() immediately, without synthesizing mouse input.
+void rebuildActiveHoudiniHelpTip() {
+    using RemoveActiveHelpFn = void (*)(void *);
+    using DisplayHelpMsgFn = void (*)(void *, void *);
+    static void **currentHelper = nullptr;
+    static void *locateEvent = nullptr;
+    static RemoveActiveHelpFn removeActiveHelp = nullptr;
+    static DisplayHelpMsgFn displayHelpMsg = nullptr;
+    static bool resolved = false;
+    if (!resolved) {
+        resolved = true;
+        if (HMODULE ui = GetModuleHandleW(L"libUI.dll")) {
+            currentHelper = reinterpret_cast<void **>(GetProcAddress(
+                ui, "?ourCurrentHelper@UI_HelpFeel@@0PEAV1@EA"));
+            locateEvent = GetProcAddress(
+                ui, "?ourLocateEvent@UI_HelpFeel@@0VUI_DeviceEvent@@A");
+            removeActiveHelp = reinterpret_cast<RemoveActiveHelpFn>(
+                GetProcAddress(
+                    ui, "?removeActiveHelp@UI_HelpFeel@@SAXPEAVUI_Feel@@@Z"));
+            displayHelpMsg = reinterpret_cast<DisplayHelpMsgFn>(GetProcAddress(
+                ui, "?displayHelpMsg@UI_HelpFeel@@IEAAXPEAVUI_Event@@@Z"));
+        }
+    }
+    if (!currentHelper || !*currentHelper || !locateEvent ||
+        !removeActiveHelp || !displayHelpMsg) {
+        return;
+    }
+
+    void *helper = *currentHelper;
+    removeActiveHelp(nullptr);
+    displayHelpMsg(helper, locateEvent);
+}
+
+void toggleLanguage() {
+    const bool enabled = !g_enabled.load(std::memory_order_acquire);
+    g_enabled.store(enabled, std::memory_order_release);
+    rebuildActiveHoudiniHelpTip();
+    scheduleLanguageRefresh();
+}
+
+void openHotkeyDialog() {
+    if (g_hotkeyDialog && g_hotkeyDialog->isVisible()) {
+        g_hotkeyDialog->raise();
+        g_hotkeyDialog->activateWindow();
+        return;
+    }
+    auto *dialog = new HoudiniChineseHotkeyDialog(
+        QApplication::activeWindow(), g_toggleKey, g_hotkeyDialogOpen,
+        g_hotkeyConfigPath);
+    g_hotkeyDialog = dialog;
+    QObject::connect(dialog, &QObject::destroyed, [] {
+        g_hotkeyDialog = nullptr;
+        g_hotkeyDialogOpen = false;
+    });
+    dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
+}
+
+bool isRightButtonEvent(const void *rawEvent) {
+    const auto *event = static_cast<const UI_Event *>(rawEvent);
+    return event &&
+        (event->state.values[DEVICE_DIM_W] & UI_RIGHT_BUTTON) != 0;
+}
+
+bool handleNativeMenuAction(void *self, void *event) {
+    if (self == g_languageMenuBarItem.load(std::memory_order_acquire)) {
         // Do not broadcast Houdini UI events while libUI is still dispatching
-        // beginSelect(). Run the refresh after the menu event unwinds.
+        // beginSelect(). Run both actions after the native event unwinds.
         if (auto *app = QCoreApplication::instance()) {
-            if (!g_languageRefreshScheduled.exchange(
-                    true, std::memory_order_acq_rel)) {
-                QTimer::singleShot(0, app, [] {
-                    g_languageRefreshScheduled.store(
-                        false, std::memory_order_release);
-                    refreshLanguageDisplay();
-                });
-            }
-        } else {
-            forceMainWindowRepaint();
+            if (isRightButtonEvent(event))
+                QTimer::singleShot(0, app, [] { openHotkeyDialog(); });
+            else
+                QTimer::singleShot(0, app, [] { toggleLanguage(); });
         }
         return true;
     }
-    if (self == g_authorMenuBarItem.load()) {
-        ShellExecuteW(nullptr, L"open",
-                      L"https://space.bilibili.com/281243426",
-                      nullptr, nullptr, SW_SHOWNORMAL);
+    if (self == g_authorMenuBarItem.load(std::memory_order_acquire)) {
+        if (!isRightButtonEvent(event)) {
+            QDesktopServices::openUrl(QUrl(QStringLiteral(
+                "https://space.bilibili.com/281243426?spm_id_from=333.1007.0.0")));
+        }
         return true;
     }
     return false;
 }
 
 void hookedUIMenuBarItemBeginSelect(void *self, void *event) {
-    if (!handleNativeMenuAction(self))
+    if (!handleNativeMenuAction(self, event))
         g_uiMenuBarItemBeginSelect(self, event);
 }
 
 void hookedUIMenuBarItemEndSelect(void *self, void *event) {
-    if (self == g_languageMenuBarItem.load() ||
-        self == g_authorMenuBarItem.load())
+    if (self == g_languageMenuBarItem.load(std::memory_order_acquire) ||
+        self == g_authorMenuBarItem.load(std::memory_order_acquire))
         return;
     g_uiMenuBarItemEndSelect(self, event);
+}
+
+void hookedUIMenuBarItemBeginLocate(void *self, void *event) {
+    g_uiMenuBarItemBeginLocate(self, event);
+    if (self == g_languageMenuBarItem.load(std::memory_order_acquire)) {
+        g_languageMenuHovered.store(true, std::memory_order_release);
+        g_authorMenuHovered.store(false, std::memory_order_release);
+    }
+    if (self == g_authorMenuBarItem.load(std::memory_order_acquire)) {
+        g_authorMenuHovered.store(true, std::memory_order_release);
+        g_languageMenuHovered.store(false, std::memory_order_release);
+        g_authorPreviousCursor = SetCursor(
+            LoadCursorW(nullptr, MAKEINTRESOURCEW(32649)));
+    }
+}
+
+void hookedUIMenuBarItemEndLocate(void *self, void *event) {
+    g_uiMenuBarItemEndLocate(self, event);
+    if (self == g_languageMenuBarItem.load(std::memory_order_acquire))
+        g_languageMenuHovered.store(false, std::memory_order_release);
+    if (self == g_authorMenuBarItem.load(std::memory_order_acquire)) {
+        g_authorMenuHovered.store(false, std::memory_order_release);
+        if (g_authorPreviousCursor)
+            SetCursor(g_authorPreviousCursor);
+        g_authorPreviousCursor = nullptr;
+    }
+}
+
+class NativeMenuEventFilter final : public QAbstractNativeEventFilter {
+public:
+    bool nativeEventFilter(const QByteArray &, void *message,
+                           qintptr *result) override {
+        const auto *nativeMessage = static_cast<const MSG *>(message);
+        if (!nativeMessage)
+            return false;
+        if (nativeMessage->message == WM_SETCURSOR &&
+            g_authorMenuHovered.load(std::memory_order_acquire)) {
+            SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32649)));
+            if (result)
+                *result = TRUE;
+            return true;
+        }
+        if (nativeMessage->message == WM_RBUTTONDOWN &&
+            g_languageMenuHovered.load(std::memory_order_acquire)) {
+            if (auto *app = QCoreApplication::instance())
+                QTimer::singleShot(0, app, [] { openHotkeyDialog(); });
+            if (result)
+                *result = 0;
+            return true;
+        }
+        return false;
+    }
+};
+
+void installNativeMenuEventFilter() {
+    static NativeMenuEventFilter filter;
+    static bool installed = false;
+    if (!installed && QCoreApplication::instance()) {
+        QCoreApplication::instance()->installNativeEventFilter(&filter);
+        installed = true;
+    }
 }
 
 bool installNativeMenuActionHooks() {
@@ -1218,9 +1464,22 @@ bool installNativeMenuActionHooks() {
         g_endSelectHookInstalled = attachNativeLifecycleHook(
             g_uiMenuBarItemEndSelect, &hookedUIMenuBarItemEndSelect);
     }
+    if (!g_beginLocateHookInstalled) {
+        g_uiMenuBarItemBeginLocate = reinterpret_cast<UIMenuBarItemSelectFn>(
+            GetProcAddress(ui, "?beginLocate@UI_MenuBarItem@@UEAAXPEAVUI_Event@@@Z"));
+        g_beginLocateHookInstalled = attachNativeLifecycleHook(
+            g_uiMenuBarItemBeginLocate, &hookedUIMenuBarItemBeginLocate);
+    }
+    if (!g_endLocateHookInstalled) {
+        g_uiMenuBarItemEndLocate = reinterpret_cast<UIMenuBarItemSelectFn>(
+            GetProcAddress(ui, "?endLocate@UI_MenuBarItem@@UEAAXPEAVUI_Event@@@Z"));
+        g_endLocateHookInstalled = attachNativeLifecycleHook(
+            g_uiMenuBarItemEndLocate, &hookedUIMenuBarItemEndLocate);
+    }
     const bool installed =
         (g_menuCtorHookInstalled || g_listCtorHookInstalled) &&
-        g_beginSelectHookInstalled && g_endSelectHookInstalled;
+        g_beginSelectHookInstalled && g_endSelectHookInstalled &&
+        g_beginLocateHookInstalled && g_endLocateHookInstalled;
     g_nativeMenuHooksInstalled.store(installed);
     hookLog("NativeMenuHooks: menuCtor=%d listCtor=%d begin=%d end=%d",
             g_menuCtorHookInstalled ? 1 : 0,
@@ -1863,6 +2122,25 @@ public:
 
     bool eventFilter(QObject *object, QEvent *event) override {
         const QEvent::Type type = event->type();
+        if ((type == QEvent::MouseButtonPress ||
+             type == QEvent::MouseButtonDblClick) &&
+            event->spontaneous() &&
+            g_languageMenuHovered.load(std::memory_order_acquire)) {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::RightButton) {
+                QTimer::singleShot(0, QCoreApplication::instance(),
+                                   [] { openHotkeyDialog(); });
+                return true;
+            }
+        }
+        if (type == QEvent::KeyRelease && !g_hotkeyDialogOpen) {
+            const auto *key = static_cast<QKeyEvent *>(event);
+            if (!key->isAutoRepeat() && key->key() == g_toggleKey &&
+                key->modifiers() == Qt::NoModifier) {
+                toggleLanguage();
+                return true;
+            }
+        }
         if (type == QEvent::Show || type == QEvent::Hide) {
             if (auto *window = qobject_cast<QWindow *>(object)) {
                 if (isNodeInfoViewWindow(window)) {
@@ -2020,9 +2298,17 @@ void runOnGuiThread(QApplication *app) {
             loadDictionariesFromDir(folder);
     }
 
+    QString hotkeyError;
+    g_hotkeyConfigPath = HoudiniChineseHotkey::configPath(
+        folder.empty() ? QString() : QString::fromStdWString(folder));
+    g_toggleKey = HoudiniChineseHotkey::load(
+        g_hotkeyConfigPath, &hotkeyError);
+
+    installNativeMenuEventFilter();
     installHooks();
     installQTextLayoutDrawHook();
     installStyleItemTextHook();
+    installUIHelpFeelGetTextHook();
     installFontMeasurementHooks();
     installNodeTextHooks();
     installStaticTextHooks();
@@ -2052,6 +2338,7 @@ void runOnGuiThread(QApplication *app) {
             installNodeRenderTextHooks();
             installQTextLayoutDrawHook();
             installStyleItemTextHook();
+            installUIHelpFeelGetTextHook();
             installUITextPaintHook();
             installUITableTextPaintHooks();
             installQtQuickLayoutInputHook();
