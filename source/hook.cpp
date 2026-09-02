@@ -1354,6 +1354,81 @@ bool installQtQuickTextLayoutHook() {
     return installed;
 }
 
+using QTextLayoutSetTextFn = void (__fastcall *)(QTextLayout *,
+                                                 const QString &);
+QTextLayoutSetTextFn g_qtextLayoutSetText = nullptr;
+uintptr_t g_quickUpdateLayoutBegin = 0;
+uintptr_t g_quickUpdateLayoutEnd = 0;
+
+bool isQuickTextUpdateLayoutCall() {
+    if (!g_quickUpdateLayoutBegin || !g_quickUpdateLayoutEnd)
+        return false;
+    void *frames[16] = {};
+    const USHORT count = CaptureStackBackTrace(1, 16, frames, nullptr);
+    for (USHORT index = 0; index < count; ++index) {
+        const uintptr_t address = reinterpret_cast<uintptr_t>(frames[index]);
+        if (address >= g_quickUpdateLayoutBegin &&
+            address < g_quickUpdateLayoutEnd)
+            return true;
+    }
+    return false;
+}
+
+void __fastcall hookedQTextLayoutSetText(QTextLayout *self,
+                                         const QString &source) {
+    if (!g_qtextLayoutSetText)
+        return;
+    if (!isQuickTextUpdateLayoutCall() ||
+        (source.contains(QLatin1Char('<')) &&
+         source.contains(QLatin1Char('>')))) {
+        g_qtextLayoutSetText(self, source);
+        return;
+    }
+
+    const QString translated = displayTranslation(source);
+    if (translated.isEmpty()) {
+        g_qtextLayoutSetText(self, source);
+        return;
+    }
+
+    static std::atomic<int> layoutHits{0};
+    const int hit = ++layoutHits;
+    if (hit <= 400) {
+        hookLog("QQUICKLAYOUT[%d]: '%s'", hit,
+                source.left(200).toUtf8().constData());
+    }
+    g_qtextLayoutSetText(self, translated);
+}
+
+bool installQtQuickLayoutInputHook() {
+    if (g_qtextLayoutSetText)
+        return true;
+    HMODULE gui = GetModuleHandleW(L"Qt6Gui.dll");
+    HMODULE quick = GetModuleHandleW(L"Qt6Quick.dll");
+    if (!gui || !quick)
+        return false;
+
+    g_qtextLayoutSetText = reinterpret_cast<QTextLayoutSetTextFn>(
+        GetProcAddress(gui, "?setText@QTextLayout@@QEAAXAEBVQString@@@Z"));
+    g_quickUpdateLayoutBegin = reinterpret_cast<uintptr_t>(GetProcAddress(
+        quick, "?updateLayout@QQuickTextPrivate@@QEAAXXZ"));
+    g_quickUpdateLayoutEnd = reinterpret_cast<uintptr_t>(GetProcAddress(
+        quick, "?updatePaintNode@QQuickText@@MEAAPEAVQSGNode@@PEAV2@"
+               "PEAUUpdatePaintNodeData@QQuickItem@@@Z"));
+    if (!g_qtextLayoutSetText || !g_quickUpdateLayoutBegin ||
+        g_quickUpdateLayoutEnd <= g_quickUpdateLayoutBegin) {
+        g_qtextLayoutSetText = nullptr;
+        hookLog("installQtQuickLayoutInputHook: required symbols missing");
+        return false;
+    }
+
+    const bool installed = attachInlineHook(g_qtextLayoutSetText,
+                                              hookedQTextLayoutSetText);
+    hookLog("installQtQuickLayoutInputHook: installed=%d",
+            installed ? 1 : 0);
+    return installed;
+}
+
 using QSGAddTextDocumentFn = void (*)(void *, const QPointF &, const QTextDocument *,
                                       int, int);
 QSGAddTextDocumentFn g_qsgAddTextDocument = nullptr;
@@ -2365,6 +2440,8 @@ void runOnGuiThread(QApplication *app) {
     hookLog("runOnGuiThread: installNodeRenderTextHooks returned");
     installReputStringHooks();
     hookLog("runOnGuiThread: installReputStringHooks returned");
+    installQtQuickLayoutInputHook();
+    hookLog("runOnGuiThread: installQtQuickLayoutInputHook returned");
     installQtQuickTextLayoutHook();
     hookLog("runOnGuiThread: installQtQuickTextLayoutHook returned");
     installQSGTextNodeHooks();
@@ -2411,6 +2488,7 @@ void runOnGuiThread(QApplication *app) {
               installUITextPaintHook();
               installUITableTextPaintHooks();
               installReputStringHooks();
+              installQtQuickLayoutInputHook();
               installQtQuickTextLayoutHook();
               installQSGTextNodeHooks();
         });
