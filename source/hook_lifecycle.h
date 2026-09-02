@@ -7,15 +7,13 @@
 // 4. Optionally poll for modules that load late and bypass those events.
 namespace HoudiniHookLifecycle {
 
-constexpr int kApplicationWaitAttempts = 3000;
+constexpr int kApplicationWaitAttempts = 300;
 constexpr int kApplicationWaitIntervalMs = 100;
 constexpr int kDeferredScanIntervalMs = 2000;
 constexpr int kDeferredScanWindowMs = 60000;
 
-// Phase 3 compatibility fallback. Disabled by default because the initial
-// GUI-thread installation and Qt lifecycle events cover normal Houdini use.
-// Enable only for a Houdini version or plug-in that loads UI modules late while
-// bypassing the relevant Qt events. The fallback code is intentionally kept.
+// Houdini loads libRV and some Qt Quick consumers after the main UI appears.
+// Keep a bounded rescan for the first minute; all installers are idempotent.
 constexpr bool kEnableDeferredPolling = true;
 
 } // namespace HoudiniHookLifecycle

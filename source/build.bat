@@ -4,14 +4,13 @@ rem ===========================================================================
 rem Houdini 中文汉化 - build script
 rem Prereq: Visual Studio 2022 C++ build tools and a Qt 6 x64 MSVC SDK.
 rem Output:
-rem   build\out\*   intermediate binaries (hook DLL, launcher, runtime dict)
+rem   build\out\package\*   Houdini package payload
 rem ===========================================================================
 
 set "ROOT=%~dp0.."
 set "CPP=%ROOT%\source"
 set "OUT=%ROOT%\build\out"
 set "OBJDIR=%ROOT%\build\obj"
-set "ICONDIR=%ROOT%\icon"
 
 rem Qt 6 SDK (shared) - must be ABI-compatible with the Houdini Qt build.
 set "QT=%QT6_BASELINE%"
@@ -58,10 +57,9 @@ lib /nologo /OUT:"%OBJDIR%\detours.lib" "%OBJDIR%\detours\*.obj"
 if errorlevel 1 exit /b 1
 
 echo === Compiling hook DLL (Qt6) ===
-cl /nologo /O2 /W4 /c /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 /DHOUDINI_CHINESE_DIAGNOSTICS ^
+cl /nologo /O2 /W4 /WX /c /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 ^
    /I"%QT%\include" ^
    /I"%CPP%\detours" ^
-   /DHAVE_HDK ^
    "%CPP%\hook.cpp" ^
    /Fo"%OBJDIR%\hook.obj"
 if errorlevel 1 exit /b 1
@@ -74,26 +72,16 @@ link /nologo /DLL "%OBJDIR%\hook.obj" ^
    user32.lib shell32.lib psapi.lib version.lib
 if errorlevel 1 exit /b 1
 
-echo === Compiling launcher ===
-if exist "%ICONDIR%\app_icon.rc" (
-    rc /nologo /fo "%OBJDIR%\app_icon.res" "%ICONDIR%\app_icon.rc"
-    if errorlevel 1 exit /b 1
-)
-cl /nologo /O2 /W4 /EHsc /std:c++17 /permissive- /utf-8 ^
-   "%CPP%\launcher.cpp" ^
-   /Fo"%OBJDIR%\launcher.obj" ^
-   "%OBJDIR%\app_icon.res" ^
-   /Fe:"%OUT%\HoudiniChineseLauncher.exe" ^
-   /link /SUBSYSTEM:WINDOWS user32.lib
-if errorlevel 1 exit /b 1
-
-echo === Staging runtime dictionary ===
-if not exist "%OUT%\translations" mkdir "%OUT%\translations"
+echo === Staging Houdini plugin ===
+if not exist "%OUT%\package\HoudiniChinese\translations" mkdir "%OUT%\package\HoudiniChinese\translations"
+copy /Y "%ROOT%\package\HoudiniChinese.json" "%OUT%\package\HoudiniChinese.json" >nul
+copy /Y "%OUT%\HoudiniChineseHook.dll" "%OUT%\package\HoudiniChinese\HoudiniChineseHook.dll" >nul
+copy /Y "%ROOT%\package\HoudiniChinese\MainMenuCommon.xml" "%OUT%\package\HoudiniChinese\MainMenuCommon.xml" >nul
 if exist "%ROOT%\translations\dictionary_zh.json" (
-    copy /Y "%ROOT%\translations\dictionary_zh.json" "%OUT%\translations\dictionary_zh.json" >nul
+    copy /Y "%ROOT%\translations\dictionary_zh.json" "%OUT%\package\HoudiniChinese\translations\dictionary_zh.json" >nul
 )
 
 echo Build complete:
 echo   %OUT%\HoudiniChineseHook.dll
-echo   %OUT%\HoudiniChineseLauncher.exe
+echo   %OUT%\package\HoudiniChinese.json
 endlocal

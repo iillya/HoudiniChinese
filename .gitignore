@@ -33,3 +33,10 @@
 
 # Build intermediates / output
 build/
+
+# Local caches are never part of the Houdini package.
+**/__pycache__/
+*.pyc
+
+# Optional diagnostic log (release builds do not create it).
+hook_trace.log

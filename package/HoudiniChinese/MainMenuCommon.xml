@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mainMenu>
+  <menuBar>
+    <subMenu id="houdini_chinese_language_action">
+      <label>HoudiniChineseLanguageMenu</label>
+      <insertAfter>help_menu</insertAfter>
+    </subMenu>
+    <subMenu id="houdini_chinese_author_action">
+      <label>HoudiniChineseAuthorLink</label>
+      <insertAfter>houdini_chinese_language_action</insertAfter>
+    </subMenu>
+  </menuBar>
+</mainMenu>
