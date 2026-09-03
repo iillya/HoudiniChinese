@@ -61,7 +61,7 @@ public:
         layout->addWidget(capture_);
 
         auto *hint = new QLabel(
-            QStringLiteral("支持 F1–F12，或 Ctrl / Alt / Win + 普通按键。"),
+            QStringLiteral("支持 F1–F12，或 Ctrl / Shift / Alt + 普通按键。"),
             this);
         hint->setObjectName(QStringLiteral("hotkeyHint"));
         layout->addWidget(hint);
@@ -156,9 +156,15 @@ protected:
             return true;
         }
         if (key == Qt::Key_Control || key == Qt::Key_Shift ||
-            key == Qt::Key_Alt || key == Qt::Key_Meta ||
-            key == Qt::Key_AltGr) {
+            key == Qt::Key_Alt || key == Qt::Key_AltGr) {
             capture_->setText(QStringLiteral("等待组合键…"));
+            event->accept();
+            return true;
+        }
+        if (key == Qt::Key_Meta) {
+            swallowedReleases_.insert(key);
+            showError(QStringLiteral(
+                "不支持 Win 键，请使用 Ctrl、Shift 或 Alt。"));
             event->accept();
             return true;
         }
@@ -166,7 +172,7 @@ protected:
         const QKeySequence candidate(keyEvent->keyCombination());
         if (!HoudiniChineseConfig::isSupportedShortcut(candidate)) {
             showError(QStringLiteral(
-                "普通按键需配合 Ctrl、Alt 或 Win；也可以直接使用功能键。"));
+                "普通按键需配合 Ctrl、Shift 或 Alt；也可以直接使用功能键。"));
             event->accept();
             return true;
         }

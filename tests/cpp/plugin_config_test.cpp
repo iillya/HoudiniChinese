@@ -16,6 +16,14 @@ int main() {
         QKeySequence(Qt::Key_F13)));
     assert(HoudiniChineseConfig::isSupportedShortcut(
         QKeySequence(QStringLiteral("Ctrl+Shift+L"))));
+    assert(HoudiniChineseConfig::isSupportedShortcut(
+        QKeySequence(QStringLiteral("Shift+L"))));
+    assert(!HoudiniChineseConfig::isSupportedShortcut(
+        QKeySequence(QStringLiteral("Meta+L"))));
+    assert(!HoudiniChineseConfig::isSupportedShortcut(
+        QKeySequence(QStringLiteral("Meta+F3"))));
+    assert(!HoudiniChineseConfig::isSupportedShortcut(
+        QKeySequence(QStringLiteral("Ctrl+Meta+L"))));
     assert(!HoudiniChineseConfig::isSupportedShortcut(
         QKeySequence(QStringLiteral("A"))));
     assert(!HoudiniChineseConfig::isSupportedShortcut(QKeySequence{}));

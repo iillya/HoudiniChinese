@@ -122,7 +122,8 @@ enabled=false
 ```
 
 `shortcut` 由插件的快捷键设置窗口维护，保存为可读的单段组合键，例如
-`F3` 或 `Ctrl+Shift+L`。需要运行时 UI 采集时，将
+`F3` 或 `Ctrl+Shift+L`。组合键只接受 `Ctrl`、`Shift` 和 `Alt`，不接受
+`Win`。需要运行时 UI 采集时，将
 `Capture/enabled` 改为 `true` 后重启 Houdini；关闭时改回 `false` 并重启。
 启用后，统一翻译入口会收集未命中原文，每两秒批量保存到插件目录的
 `translations\untranslated_captured.pending.json`。绘制 Hook 本身不执行磁盘
