@@ -2360,7 +2360,7 @@ public:
                 return true;
             }
         }
-        if (type == QEvent::KeyRelease) {
+        if (type == QEvent::KeyPress) {
             const auto *key = static_cast<QKeyEvent *>(event);
             const bool shortcutInputBlocked = g_hotkeyDialogOpen ||
                 QApplication::activeModalWidget();

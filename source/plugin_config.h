@@ -63,11 +63,11 @@ inline bool isSupportedShortcut(const QKeySequence &shortcut) noexcept {
 }
 
 inline bool shouldActivateShortcut(const QKeySequence &configured,
-                                   QKeyCombination released,
+                                   QKeyCombination pressed,
                                    bool autoRepeat,
                                    bool shortcutInputBlocked) noexcept {
     return !autoRepeat && !shortcutInputBlocked && configured.count() == 1 &&
-           released == configured[0];
+           pressed == configured[0];
 }
 
 inline QString path(const QString &pluginDirectory) {
