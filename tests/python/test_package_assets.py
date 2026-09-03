@@ -36,6 +36,11 @@ class PackageAssetTests(unittest.TestCase):
         generated = json.loads(template.replace("@HOUDINI_VERSION@", "21.0"))
         self.assertEqual(generated["enable"], "houdini_version == '21.0'")
 
+    def test_legacy_split_config_files_are_not_packaged(self):
+        plugin = ROOT / "package" / "HoudiniChinese"
+        self.assertFalse((plugin / "hotkeys.json").exists())
+        self.assertFalse((plugin / "capture.enabled").exists())
+
     def test_menu_contains_the_two_expected_sentinels_in_order(self):
         root = ET.parse(
             ROOT / "package" / "HoudiniChinese" / "MainMenuCommon.xml"

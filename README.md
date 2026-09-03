@@ -19,6 +19,7 @@ Documents\houdiniX.Y\packages\
 |-- HoudiniChinese.json
 `-- HoudiniChinese\
     |-- HoudiniChineseHook.dll
+    |-- HoudiniChinese.ini        （首次运行自动生成）
     |-- MainMenuCommon.xml
     `-- translations\
         |-- dictionary_zh.json
@@ -103,12 +104,25 @@ build\                  编译、测试及本地工具运行环境（Git 忽略�
 `translations\review\` 中生成高优先级 UI、普通 UI、仅运行时待确认、帮助
 文本四组词条，以及包含来源和出现次数的 TSV 审核索引。筛选不会修改完整库存。
 
-开发包中存在 `HoudiniChinese\capture.enabled` 时，统一翻译入口会自动收集
-运行时未命中原文，并每两秒批量保存到插件目录的
-`translations\untranslated_captured.pending.json`。删除该标志文件即可关闭
-运行时采集；绘制 Hook 本身不会执行文件写入。正式构建默认不包含该标志；需要
-开发采集时，先设置 `HOUDINI_CHINESE_INCLUDE_CAPTURE=1` 再运行构建脚本。
-草稿词典同样默认不进入正式构建；需要开发验证时设置
+插件首次运行会在 DLL 旁生成唯一的配置文件 `HoudiniChinese.ini`：
+
+```ini
+[Plugin]
+version=1
+
+[Hotkey]
+toggleQtKey=16777266
+
+[Capture]
+enabled=false
+```
+
+`toggleQtKey` 由插件的快捷键设置窗口维护。需要运行时 UI 采集时，将
+`Capture/enabled` 改为 `true` 后重启 Houdini；关闭时改回 `false` 并重启。
+启用后，统一翻译入口会收集未命中原文，每两秒批量保存到插件目录的
+`translations\untranslated_captured.pending.json`。绘制 Hook 本身不执行磁盘
+写入。插件不再读取旧的 `hotkeys.json`、`capture.enabled` 或采集环境变量。
+草稿词典默认不进入正式构建；需要开发验证时设置
 `HOUDINI_CHINESE_INCLUDE_DRAFTS=1`。正式词典缺失或损坏时，插件保持英文，
 不会把草稿词典当作正式词典使用。
 

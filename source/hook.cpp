@@ -46,8 +46,9 @@
 #include <tlhelp32.h>
 
 #include "hook_lifecycle.h"
-#include "hotkey_settings.h"
 #include "display_text.h"
+#include "hotkey_settings.h"
+#include "plugin_config.h"
 #include "translation_json.h"
 #include "placeholder_templates.h"
 #include "runtime_compatibility.h"
@@ -132,10 +133,10 @@ QString findDictionaryExact(const QString &key) {
 bool g_hooksInstalled = false;
 HMODULE g_moduleHandle = nullptr;
 
-int g_toggleKey = HoudiniChineseHotkey::kDefaultKey;
+int g_toggleKey = HoudiniChineseConfig::kDefaultToggleKey;
 bool g_hotkeyDialogOpen = false;
 QPointer<HoudiniChineseHotkeyDialog> g_hotkeyDialog;
-QString g_hotkeyConfigPath;
+QString g_configPath;
 
 void forceMainWindowRepaint();
 void refreshLanguageDisplay();
@@ -1411,7 +1412,7 @@ void openHotkeyDialog() {
     }
     auto *dialog = new HoudiniChineseHotkeyDialog(
         QApplication::activeWindow(), g_toggleKey, g_hotkeyDialogOpen,
-        g_hotkeyConfigPath);
+        g_configPath);
     g_hotkeyDialog = dialog;
     QObject::connect(dialog, &QObject::destroyed, [] {
         g_hotkeyDialog = nullptr;
@@ -2575,10 +2576,12 @@ void runOnGuiThread(QApplication *app) {
         ? L"" : path.substr(0, path.find_last_of(L"\\/"));
     const QString pluginDirectory = folder.empty()
         ? QString() : QString::fromStdWString(folder);
-    g_hotkeyConfigPath = HoudiniChineseHotkey::configPath(
-        pluginDirectory);
-    HoudiniChineseCapture::initialize(pluginDirectory, app);
-    g_toggleKey = HoudiniChineseHotkey::load(g_hotkeyConfigPath);
+    g_configPath = HoudiniChineseConfig::path(pluginDirectory);
+    const HoudiniChineseConfig::Values config =
+        HoudiniChineseConfig::load(g_configPath);
+    HoudiniChineseCapture::initialize(
+        pluginDirectory, app, config.captureEnabled);
+    g_toggleKey = config.toggleQtKey;
 
     // Retry the private menu hooks after QApplication exists. A Detours
     // transaction can race Houdini worker-thread creation during startup.

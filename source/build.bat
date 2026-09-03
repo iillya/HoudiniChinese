@@ -7,7 +7,6 @@ rem Optional environment variables:
 rem   HFS                       Target Houdini installation.
 rem   QT6_BASELINE              Matching Qt 6 x64 MSVC SDK.
 rem   HOUDINI_CHINESE_OUT       Output directory (default: build\out).
-rem   HOUDINI_CHINESE_INCLUDE_CAPTURE=1  Stage the development capture flag.
 rem   HOUDINI_CHINESE_INCLUDE_DRAFTS=1   Stage the rough dictionary.
 rem ===========================================================================
 
@@ -137,9 +136,6 @@ python "%ROOT%\tools\generate_package_json.py" ^
 if errorlevel 1 exit /b 1
 copy /Y "%OUT%\HoudiniChineseHook.dll" "%OUT%\package\HoudiniChinese\HoudiniChineseHook.dll" >nul
 copy /Y "%ROOT%\package\HoudiniChinese\MainMenuCommon.xml" "%OUT%\package\HoudiniChinese\MainMenuCommon.xml" >nul
-if /I "%HOUDINI_CHINESE_INCLUDE_CAPTURE%"=="1" if exist "%ROOT%\package\HoudiniChinese\capture.enabled" (
-    copy /Y "%ROOT%\package\HoudiniChinese\capture.enabled" "%OUT%\package\HoudiniChinese\capture.enabled" >nul
-)
 if exist "%ROOT%\translations\dictionary_zh.json" (
     copy /Y "%ROOT%\translations\dictionary_zh.json" "%OUT%\package\HoudiniChinese\translations\dictionary_zh.json" >nul
 )

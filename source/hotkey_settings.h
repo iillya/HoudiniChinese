@@ -1,6 +1,6 @@
 #pragma once
 
-#include "hotkey_config.h"
+#include "plugin_config.h"
 
 #include <QtCore/QSet>
 #include <QtGui/QFont>
@@ -83,7 +83,7 @@ public:
             capture_->setFocus();
         });
         connect(reset, &QPushButton::clicked, this, [this] {
-            pendingKey_ = HoudiniChineseHotkey::kDefaultKey;
+            pendingKey_ = HoudiniChineseConfig::kDefaultToggleKey;
             error_->clear();
             stopListening();
         });
@@ -106,7 +106,8 @@ protected:
         if (listening_)
             return;
         QString error;
-        if (!HoudiniChineseHotkey::save(configPath_, pendingKey_, &error)) {
+        if (!HoudiniChineseConfig::saveToggleKey(
+                configPath_, pendingKey_, &error)) {
             error_->setText(QStringLiteral("保存失败：") + error);
             return;
         }
@@ -156,7 +157,7 @@ protected:
             return true;
         }
         if (key->modifiers() != Qt::NoModifier ||
-            !HoudiniChineseHotkey::isSupported(key->key())) {
+            !HoudiniChineseConfig::isSupportedToggleKey(key->key())) {
             error_->setText(QStringLiteral(
                 "请按单个字母、数字、功能键或导航键，不使用组合键。"));
             return true;

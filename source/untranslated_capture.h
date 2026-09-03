@@ -14,7 +14,6 @@
 
 #include <atomic>
 #include <cstdint>
-#include <cstring>
 #include <map>
 #include <memory>
 #include <new>
@@ -49,18 +48,6 @@ inline std::atomic<uint32_t> g_dropped{0};
 inline QString g_outputPath;
 inline std::map<std::string, std::string> g_captured;
 inline bool g_writePending = false;
-
-inline bool environmentEnabled() {
-    wchar_t value[16] = {};
-    const DWORD length = GetEnvironmentVariableW(
-        L"HOUDINI_CHINESE_CAPTURE", value,
-        static_cast<DWORD>(std::size(value)));
-    if (!length || length >= std::size(value))
-        return false;
-    return _wcsicmp(value, L"1") == 0 ||
-           _wcsicmp(value, L"true") == 0 ||
-           _wcsicmp(value, L"on") == 0;
-}
 
 inline bool isEnabled() noexcept {
     return g_enabled.load(std::memory_order_acquire);
@@ -232,13 +219,13 @@ inline void flush() {
 }
 
 inline void initialize(const QString &pluginDirectory,
-                       QCoreApplication *application) {
+                       QCoreApplication *application,
+                       bool captureEnabled) {
     if (!application || pluginDirectory.isEmpty())
         return;
     if (g_enabled.load(std::memory_order_acquire) || g_slots || g_arena)
         return;
-    const QString flagPath = pluginDirectory + QStringLiteral("/capture.enabled");
-    if (!environmentEnabled() && !QFileInfo::exists(flagPath))
+    if (!captureEnabled)
         return;
     const QString translationsDirectory =
         pluginDirectory + QStringLiteral("/translations");

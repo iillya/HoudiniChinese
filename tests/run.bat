@@ -79,6 +79,18 @@ if errorlevel 1 exit /b 1
 if errorlevel 1 exit /b 1
 
 cl /nologo /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 ^
+   /DQT_NO_KEYWORDS ^
+   /I"%QT%\include" ^
+   "%ROOT%\tests\cpp\plugin_config_test.cpp" ^
+   /Fo:"%TESTOUT%\plugin_config_test.obj" ^
+   /Fe:"%TESTOUT%\plugin_config_test.exe" ^
+   /link /LIBPATH:"%QT%\lib" Qt6Core.lib
+if errorlevel 1 exit /b 1
+
+"%TESTOUT%\plugin_config_test.exe"
+if errorlevel 1 exit /b 1
+
+cl /nologo /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 ^
    /DWIN32 /D_WIN32_WINNT=0x0600 /DNOMINMAX /DSTRICT /DWIN32_LEAN_AND_MEAN ^
    /DQT_NO_KEYWORDS ^
    /I"%QT%\include" ^
