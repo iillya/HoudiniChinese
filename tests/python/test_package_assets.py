@@ -14,7 +14,7 @@ class PackageAssetTests(unittest.TestCase):
                 encoding="utf-8"
             )
         )
-        self.assertIs(package.get("enable"), True)
+        self.assertEqual(package.get("enable"), "houdini_version == '22.0'")
         self.assertIs(package.get("load_package_once"), True)
         self.assertEqual(
             package.get("hpath"), "$HOUDINI_PACKAGE_PATH/HoudiniChinese"
@@ -26,6 +26,15 @@ class PackageAssetTests(unittest.TestCase):
                 "HoudiniChineseHook.dll"
             ],
         )
+
+    def test_package_template_is_release_scoped(self):
+        template = (ROOT / "package" / "HoudiniChinese.template.json").read_text(
+            encoding="utf-8"
+        )
+        self.assertEqual(template.count("@HOUDINI_VERSION@"), 1)
+        self.assertIn("houdini_version == '@HOUDINI_VERSION@'", template)
+        generated = json.loads(template.replace("@HOUDINI_VERSION@", "21.0"))
+        self.assertEqual(generated["enable"], "houdini_version == '21.0'")
 
     def test_menu_contains_the_two_expected_sentinels_in_order(self):
         root = ET.parse(

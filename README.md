@@ -1,19 +1,21 @@
 # HoudiniChinese
 
-HoudiniChinese 是面向 Houdini 22.0 的纯显示层中文插件。它通过 Houdini
-官方 Package 机制加载，不需要安装器，也不需要单独的中文启动器。
+HoudiniChinese 是面向 Windows 版 Houdini 20.5、21.0 和 22.0（Qt 6）的
+纯显示层中文插件。它通过 Houdini 官方 Package 机制加载，不需要安装器，
+也不需要单独的中文启动器。仓库中签入的现成 Package 面向 Houdini 22.0；
+其他版本必须使用对应版本的 HDK 和 Qt SDK 单独构建，不能混用 DLL。
 
 ## 使用方式
 
 1. 关闭 Houdini。
 2. 将 `HoudiniChinese.json` 和 `HoudiniChinese` 文件夹复制到：
-   `%USERPROFILE%\Documents\houdini22.0\packages\`
+   `%USERPROFILE%\Documents\houdiniX.Y\packages\`
 3. 正常启动 Houdini。菜单栏中的“中/英”可以切换显示语言。
 
 正确的目录结构如下：
 
 ```text
-Documents\houdini22.0\packages\
+Documents\houdiniX.Y\packages\
 |-- HoudiniChinese.json
 `-- HoudiniChinese\
     |-- HoudiniChineseHook.dll
@@ -38,13 +40,33 @@ Documents\houdini22.0\packages\
 - 只替换绘制和测量阶段使用的显示文本。
 - 不修改 Houdini 控件、模型、节点名称、参数值、路径或用户输入。
 - 中英文切换只刷新显示缓存，不写回工程数据。
-- 当前验证环境为 Houdini 22.0.368、Windows x64、Qt 6.8.3。
+- 启动时会核对编译时与运行时的 HDK API；不一致时保持英文且不安装 Hook。
+- 当前实测环境为 Houdini 22.0.368、Windows x64、Qt 6.8.3。
+
+## 版本兼容性
+
+| Houdini | GUI 版本 | 状态 |
+|---|---|---|
+| 20.5 | Qt 6 | 支持分版本构建；需要 20.5 HDK 和匹配的 Qt 6 SDK |
+| 21.0 | Qt 6 | 支持分版本构建；需要 21.0 HDK 和匹配的 Qt 6 SDK |
+| 22.0 | Qt 6 | 已在 22.0.368 / Qt 6.8.3 编译和运行验证 |
+| 20.5 / 21.0 的 Qt 5 构建 | Qt 5 | 不支持，构建脚本会拒绝 |
+
+每个生成包的 `enable` 表达式只允许目标 `major.minor` 版本加载。即使同一
+版本系列的日常构建发生 HDK ABI 变化，DLL 内的精确 API 校验也会阻止 Hook。
+私有符号按能力逐项解析；某项符号不存在时只关闭相应显示能力。
 
 ## 从源码构建
 
-安装 Visual Studio 2022 C++ Build Tools，并准备与 Houdini ABI 兼容的
-Qt 6 x64 MSVC SDK，然后运行 `source\build.bat`。可发布内容位于
-`build\out\package\`；`build\out\HoudiniChineseHook.dll` 只是构建产物。
+安装 Visual Studio 2022 C++ Build Tools，并准备与目标 Houdini 完全匹配的
+Qt 6 x64 MSVC SDK，然后运行 `source\build.bat`。脚本会自动读取 Houdini
+版本和 Qt DLL 版本；也可用 `HFS` 与 `QT6_BASELINE` 显式选择目标。可发布
+内容位于 `build\out\package\`；同级 DLL 只是构建产物。
+
+本机装有多个 Houdini 版本时，运行 `source\build_matrix.ps1`。脚本会为每个
+检测到的 Qt 6 HDK 建立独立输出目录，并跳过缺少匹配 Qt SDK 的版本。由于
+HDK ABI 可以在版本间变化，多版本兼容采用“每版本单独二进制”，不生成一个
+跨版本通用 DLL。
 
 开发目录按职责划分：
 

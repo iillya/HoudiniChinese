@@ -50,11 +50,15 @@
 #include "display_text.h"
 #include "translation_json.h"
 #include "placeholder_templates.h"
+#include "runtime_compatibility.h"
+#include "translation_lookup_cache.h"
 #include "untranslated_capture.h"
 #include "utf8_text.h"
 #include "detours/detours.h"
 
 #include <UI/UI_Event.h>
+#include <SYS/SYS_Version.h>
+#include <UT/UT_HDKVersion.h>
 #include <UT/UT_StringHolder.h>
 
 #include <cwchar>
@@ -85,6 +89,7 @@ struct DictionaryEntry final {
 std::vector<DictionaryEntry> g_dictionaryEntries;
 std::unordered_map<uint64_t, size_t> g_dictionaryIndex;
 HoudiniChinesePlaceholders::Catalog g_placeholderTemplates;
+thread_local HoudiniChineseLookupCache::DirectMapped<> g_lookupCache;
 std::atomic_bool g_enabled{true};
 std::atomic_bool g_dictionaryReady{false};
 thread_local bool g_inDisplayTranslation = false;
@@ -147,6 +152,19 @@ bool isSupportedGuiHost() {
     return _wcsicmp(name, L"houdini.exe") == 0 ||
            _wcsicmp(name, L"houdinifx.exe") == 0 ||
            _wcsicmp(name, L"houdinicore.exe") == 0;
+}
+
+bool isCompatibleRuntime() noexcept {
+    if (!HoudiniChineseCompatibility::isSupportedRelease(
+            SYS_VERSION_MAJOR_INT, SYS_VERSION_MINOR_INT)) {
+        return false;
+    }
+    if (!GetModuleHandleW(L"Qt6Core.dll") ||
+        !HoudiniChineseCompatibility::isQt6Major(QT_VERSION_MAJOR)) {
+        return false;
+    }
+    return HoudiniChineseCompatibility::isMatchingHdkApi(
+        HDK_API_VERSION, UTgetHDKAPIVersion());
 }
 
 bool loadTranslationsFromJson(const std::wstring &path) {
@@ -215,7 +233,7 @@ bool containsEastAsianText(const QString &text) {
 
 // Exact lookup with mnemonic (&) and modified-state (*) normalization. The
 // caller has already trimmed and classified the text on the hot paint path.
-QString lookupTranslation(const QString &trimmed) {
+QString lookupTranslationUncached(const QString &trimmed) {
     const QString exact = findDictionaryExact(trimmed);
     if (!exact.isEmpty())
         return exact;
@@ -228,6 +246,12 @@ QString lookupTranslation(const QString &trimmed) {
     if (!templated.isEmpty())
         return fallback.modified ? templated + QLatin1Char('*') : templated;
     return {};
+}
+
+QString lookupTranslation(const QString &trimmed) {
+    return g_lookupCache.lookup(trimmed, [&trimmed] {
+        return lookupTranslationUncached(trimmed);
+    });
 }
 
 bool isFocusedEditValue(const QString &text);
@@ -284,6 +308,14 @@ QString displayTranslation(const QString &text) {
     if (text.isEmpty() || menuText.size() <= 1 ||
         containsEastAsianText(menuText))
         return {};
+    if (!g_dictionaryReady.load(std::memory_order_acquire))
+        return {};
+    const QString translated = lookupTranslation(menuText);
+    // In normal release operation an untranslated string is returned unchanged,
+    // so editor-stack and focus checks cannot affect the result. Only pay for
+    // those checks on translation hits, or when development capture is active.
+    if (translated.isEmpty() && !HoudiniChineseCapture::isEnabled())
+        return {};
     // UI_Text owns Houdini's editable parameter strings. They are user data,
     // not UI labels, so keep them verbatim in both focused and unfocused states.
     if (!g_allowHoudiniUiText && isHoudiniEditorTextCall())
@@ -293,9 +325,6 @@ QString displayTranslation(const QString &text) {
     // labels must remain translated while the user is typing.
     if (isFocusedEditValue(text))
         return {};
-    if (!g_dictionaryReady.load(std::memory_order_acquire))
-        return {};
-    const QString translated = lookupTranslation(menuText);
     if (translated.isEmpty())
         HoudiniChineseCapture::submit(menuText);
     return translated;
@@ -2608,6 +2637,11 @@ void runOnGuiThread(QApplication *app) {
 
 DWORD workerMain() {
     hookLog("worker: starting, waiting for QApplication");
+    // A plug-in linked to one HDK must never patch a process with a different
+    // ABI. Package release filtering handles normal installs; this exact check
+    // also covers ABI-breaking daily builds inside the same X.Y release.
+    if (!isCompatibleRuntime())
+        return 1;
     // Hooks remain installed for the process lifetime. Pin this DLL so a host
     // DSO refresh cannot unload their code while patched call sites still
     // reference it.

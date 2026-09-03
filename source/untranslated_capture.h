@@ -62,6 +62,10 @@ inline bool environmentEnabled() {
            _wcsicmp(value, L"on") == 0;
 }
 
+inline bool isEnabled() noexcept {
+    return g_enabled.load(std::memory_order_acquire);
+}
+
 inline bool equalsStored(const QString &text, qsizetype begin, qsizetype end,
                          const CaptureSlot &slot) noexcept {
     return HoudiniChineseUtf8::equals(
@@ -86,7 +90,7 @@ inline bool reserveArena(uint32_t length, uint32_t &offset) noexcept {
 }
 
 inline void submit(const QString &source) noexcept {
-    if (!g_enabled.load(std::memory_order_acquire))
+    if (!isEnabled())
         return;
     if (g_arenaExhausted.load(std::memory_order_acquire) ||
         g_tableFull.load(std::memory_order_acquire)) {

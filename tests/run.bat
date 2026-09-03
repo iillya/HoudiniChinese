@@ -58,6 +58,27 @@ if errorlevel 1 exit /b 1
 if errorlevel 1 exit /b 1
 
 cl /nologo /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 ^
+   /DQT_NO_KEYWORDS ^
+   /I"%QT%\include" ^
+   "%ROOT%\tests\cpp\translation_lookup_cache_test.cpp" ^
+   /Fo:"%TESTOUT%\translation_lookup_cache_test.obj" ^
+   /Fe:"%TESTOUT%\translation_lookup_cache_test.exe" ^
+   /link /LIBPATH:"%QT%\lib" Qt6Core.lib
+if errorlevel 1 exit /b 1
+
+"%TESTOUT%\translation_lookup_cache_test.exe"
+if errorlevel 1 exit /b 1
+
+cl /nologo /O2 /W4 /WX /EHsc /std:c++17 /utf-8 ^
+   "%ROOT%\tests\cpp\runtime_compatibility_test.cpp" ^
+   /Fo:"%TESTOUT%\runtime_compatibility_test.obj" ^
+   /Fe:"%TESTOUT%\runtime_compatibility_test.exe"
+if errorlevel 1 exit /b 1
+
+"%TESTOUT%\runtime_compatibility_test.exe"
+if errorlevel 1 exit /b 1
+
+cl /nologo /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 ^
    /DWIN32 /D_WIN32_WINNT=0x0600 /DNOMINMAX /DSTRICT /DWIN32_LEAN_AND_MEAN ^
    /DQT_NO_KEYWORDS ^
    /I"%QT%\include" ^
@@ -71,7 +92,7 @@ if errorlevel 1 exit /b 1
 "%TESTOUT%\utf8_text_test.exe"
 if errorlevel 1 exit /b 1
 
-python -c "import ast,pathlib; [ast.parse(pathlib.Path(p).read_text(encoding='utf-8')) for p in (r'%ROOT%\tools\extract_houdini_inventory.py', r'%ROOT%\tools\filter_ui_inventory.py', r'%ROOT%\tools\rough_translate_pending.py', r'%ROOT%\tests\python\test_extract_houdini_inventory.py', r'%ROOT%\tests\python\test_filter_ui_inventory.py', r'%ROOT%\tests\python\test_package_assets.py')]"
+python -c "import ast,pathlib; [ast.parse(pathlib.Path(p).read_text(encoding='utf-8')) for p in (r'%ROOT%\tools\extract_houdini_inventory.py', r'%ROOT%\tools\filter_ui_inventory.py', r'%ROOT%\tools\rough_translate_pending.py', r'%ROOT%\tools\generate_package_json.py', r'%ROOT%\tests\python\test_extract_houdini_inventory.py', r'%ROOT%\tests\python\test_filter_ui_inventory.py', r'%ROOT%\tests\python\test_package_assets.py')]"
 if errorlevel 1 exit /b 1
 
 python "%ROOT%\tests\python\test_extract_houdini_inventory.py"
