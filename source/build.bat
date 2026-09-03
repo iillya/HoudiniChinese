@@ -89,8 +89,17 @@ if not exist "%OUT%\package\HoudiniChinese\translations" mkdir "%OUT%\package\Ho
 copy /Y "%ROOT%\package\HoudiniChinese.json" "%OUT%\package\HoudiniChinese.json" >nul
 copy /Y "%OUT%\HoudiniChineseHook.dll" "%OUT%\package\HoudiniChinese\HoudiniChineseHook.dll" >nul
 copy /Y "%ROOT%\package\HoudiniChinese\MainMenuCommon.xml" "%OUT%\package\HoudiniChinese\MainMenuCommon.xml" >nul
+if /I "%HOUDINI_CHINESE_INCLUDE_CAPTURE%"=="1" if exist "%ROOT%\package\HoudiniChinese\capture.enabled" (
+    copy /Y "%ROOT%\package\HoudiniChinese\capture.enabled" "%OUT%\package\HoudiniChinese\capture.enabled" >nul
+)
 if exist "%ROOT%\translations\dictionary_zh.json" (
     copy /Y "%ROOT%\translations\dictionary_zh.json" "%OUT%\package\HoudiniChinese\translations\dictionary_zh.json" >nul
+)
+if /I "%HOUDINI_CHINESE_INCLUDE_DRAFTS%"=="1" if exist "%ROOT%\translations\drafts\dictionary_rough_zh.json" (
+    copy /Y "%ROOT%\translations\drafts\dictionary_rough_zh.json" "%OUT%\package\HoudiniChinese\translations\dictionary_rough_zh.json" >nul
+)
+if exist "%ROOT%\translations\templates_zh.json" (
+    copy /Y "%ROOT%\translations\templates_zh.json" "%OUT%\package\HoudiniChinese\translations\templates_zh.json" >nul
 )
 
 echo Build complete:

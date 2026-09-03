@@ -34,6 +34,9 @@
 # Build intermediates / output
 build/
 
+# Regenerable Houdini UI inventories. Reviewed drafts remain tracked separately.
+translations/inventory/
+
 # Local caches are never part of the Houdini package.
 **/__pycache__/
 *.pyc
