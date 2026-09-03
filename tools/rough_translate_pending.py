@@ -10,10 +10,8 @@ import argparse
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
-
-from argostranslate import translate
-
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_INPUT = ROOT / "translations" / "drafts" / "dictionary_rough_zh.json"
@@ -160,11 +158,18 @@ def rough_translate(text: str, translator) -> str:
 
 
 def atomic_save(path: Path, data: dict) -> None:
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-    os.replace(temporary, path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="\n", delete=False,
+                dir=path.parent, prefix=f".{path.name}.", suffix=".tmp") as stream:
+            temporary = Path(stream.name)
+            stream.write(json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        os.replace(temporary, path)
+    finally:
+        if temporary:
+            temporary.unlink(missing_ok=True)
 
 
 def main() -> int:
@@ -174,6 +179,15 @@ def main() -> int:
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--reset", action="store_true")
     args = parser.parse_args()
+    if args.checkpoint < 1:
+        parser.error("--checkpoint must be at least 1")
+    if args.limit < 0:
+        parser.error("--limit cannot be negative")
+
+    try:
+        from argostranslate import translate
+    except ImportError as error:
+        raise RuntimeError("Argos Translate is not installed") from error
 
     data = json.loads(args.input.read_text(encoding="utf-8"))
     entries: dict[str, str] = data["translations"]

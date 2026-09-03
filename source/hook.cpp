@@ -3,7 +3,6 @@
 // paint and measurement arguments. Runtime capabilities are resolved from the
 // Qt and Houdini DLLs already loaded by the host.
 #include <QtCore/QCoreApplication>
-#include <QtCore/QAbstractEventDispatcher>
 #include <QtCore/QAbstractNativeEventFilter>
 #include <QtCore/QByteArray>
 #include <QtCore/QEvent>
@@ -21,14 +20,12 @@
 #include <QtGui/QColor>
 #include <QtGui/QStaticText>
 #include <QtGui/QTextLayout>
-#include <QtGui/QTextItem>
 #include <QtGui/QPalette>
 #include <QtGui/QWindow>
 #include <QtGui/QMouseEvent>
 #include <QtGui/QDesktopServices>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QCommonStyle>
-#include <QtWidgets/QLayout>
 #include <QtWidgets/QWidget>
 #include <QtWidgets/QGraphicsSimpleTextItem>
 #include <QtWidgets/QGraphicsTextItem>
@@ -169,7 +166,10 @@ bool isCompatibleRuntime() noexcept {
         HDK_API_VERSION, UTgetHDKAPIVersion());
 }
 
-bool loadTranslationsFromJson(const std::wstring &path) {
+bool loadTranslationsFromJson(const std::wstring &path,
+                              bool *hasUsableTranslations = nullptr) {
+    if (hasUsableTranslations)
+        *hasUsableTranslations = false;
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
                               nullptr);
@@ -191,13 +191,18 @@ bool loadTranslationsFromJson(const std::wstring &path) {
     HoudiniChineseJson::DictionaryDocument parsed;
     if (!HoudiniChineseJson::parseDictionaryDocument(json, parsed))
         return false;
+    bool usableTranslationFound = false;
     for (auto &entry : parsed.translations) {
         const std::string &key = entry.first;
         std::string &value = entry.second;
         if (!key.empty() && !value.empty()) {
+            usableTranslationFound = true;
             g_translations.insert_or_assign(key, std::move(value));
         }
     }
+    if (hasUsableTranslations)
+        *hasUsableTranslations = parsed.hasTranslations &&
+                                 usableTranslationFound;
     for (auto &entry : parsed.templates) {
         const std::string &key = entry.first;
         std::string &value = entry.second;
@@ -241,9 +246,11 @@ QString lookupTranslationUncached(const QString &trimmed) {
         return exact;
     const HoudiniChineseDisplayText::LookupKey fallback =
         HoudiniChineseDisplayText::normalizedFallbackKey(trimmed);
-    const QString found = findDictionaryExact(fallback.text);
-    if (!found.isEmpty())
-        return fallback.modified ? found + QLatin1Char('*') : found;
+    if (fallback.modified || fallback.text != trimmed) {
+        const QString found = findDictionaryExact(fallback.text);
+        if (!found.isEmpty())
+            return fallback.modified ? found + QLatin1Char('*') : found;
+    }
     const QString templated = g_placeholderTemplates.lookup(fallback.text);
     if (!templated.isEmpty())
         return fallback.modified ? templated + QLatin1Char('*') : templated;
@@ -329,7 +336,9 @@ QString displayTranslation(const QString &text) {
         return {};
     if (translated.isEmpty())
         HoudiniChineseCapture::submit(menuText);
-    return translated;
+    return translated.isEmpty()
+        ? QString()
+        : HoudiniChineseDisplayText::preserveOuterWhitespace(text, translated);
 }
 
 // User-entered text is data, not a UI label. Protect all standard editable
@@ -894,6 +903,21 @@ bool replaceImportInModule(HMODULE module, size_t &patchedSlotCount,
                            void *original, void *replacement) {
     if (!module || !original || !replacement)
         return false;
+    HMODULE heldModule = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                            reinterpret_cast<LPCWSTR>(module),
+                            &heldModule) ||
+        !heldModule) {
+        return false;
+    }
+    struct ModuleReference final {
+        HMODULE value;
+        ~ModuleReference() {
+            if (value)
+                FreeLibrary(value);
+        }
+    } moduleReference{heldModule};
+
     MODULEINFO moduleInfo{};
     if (!GetModuleInformation(GetCurrentProcess(), module, &moduleInfo,
                               sizeof(moduleInfo)) ||
@@ -912,7 +936,9 @@ bool replaceImportInModule(HMODULE module, size_t &patchedSlotCount,
         return false;
     }
     auto *nt = reinterpret_cast<IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE)
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->OptionalHeader.NumberOfRvaAndSizes <=
+            IMAGE_DIRECTORY_ENTRY_IMPORT)
         return false;
     const IMAGE_DATA_DIRECTORY importDirectory = nt->OptionalHeader
         .DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
@@ -952,9 +978,13 @@ bool replaceImportInModule(HMODULE module, size_t &patchedSlotCount,
                                 &oldProtection)) {
                 continue;
             }
-            *slot = replacement;
+            void *observed = InterlockedCompareExchangePointer(
+                reinterpret_cast<PVOID volatile *>(slot), replacement,
+                original);
             DWORD ignored = 0;
             VirtualProtect(slot, sizeof(void *), oldProtection, &ignored);
+            if (observed != original)
+                continue;
             FlushInstructionCache(GetCurrentProcess(), slot, sizeof(void *));
             ++patchedSlotCount;
             replaced = true;
@@ -1113,14 +1143,20 @@ bool installStyleItemTextHook() {
         return false;
     }
 
+    void *expected = *slot;
     g_styleDrawItemTextVtableOriginal =
-        reinterpret_cast<StyleDrawItemText>(*slot);
+        reinterpret_cast<StyleDrawItemText>(expected);
     DWORD oldProtection = 0;
     if (!VirtualProtect(slot, sizeof(void *), PAGE_READWRITE, &oldProtection))
         return false;
-    *slot = reinterpret_cast<void *>(&hookedStyleDrawItemText);
+    void *observed = InterlockedCompareExchangePointer(
+        reinterpret_cast<PVOID volatile *>(slot),
+        reinterpret_cast<void *>(&hookedStyleDrawItemText), expected);
     DWORD ignored = 0;
     VirtualProtect(slot, sizeof(void *), oldProtection, &ignored);
+    if (observed != expected)
+        return observed ==
+            reinterpret_cast<void *>(&hookedStyleDrawItemText);
     FlushInstructionCache(GetCurrentProcess(), slot, sizeof(void *));
     ++g_hookSlotCount;
     hookLog("StyleItemTextHook: vtable patched class=%s slot=%zu original=%p",
@@ -1217,36 +1253,12 @@ bool attachInlineHook(Function &original, Function replacement) {
 }
 
 template <typename Function>
-bool attachStartupHook(Function &original, Function replacement) {
-    if (!isExecutableAddress(reinterpret_cast<void *>(original))) {
-        original = nullptr;
-        return false;
-    }
-    DetourTransactionGuard transactionGuard;
-    if (DetourTransactionBegin() != NO_ERROR)
-        return false;
-    if (DetourUpdateThread(GetCurrentThread()) != NO_ERROR ||
-        DetourAttach(reinterpret_cast<PVOID *>(&original),
-                     reinterpret_cast<PVOID>(replacement)) != NO_ERROR) {
-        DetourTransactionAbort();
-        original = nullptr;
-        return false;
-    }
-    if (DetourTransactionCommit() != NO_ERROR) {
-        original = nullptr;
-        return false;
-    }
-    return true;
-}
-
-template <typename Function>
 bool attachNativeLifecycleHook(Function &original, Function replacement) {
-    // Before QApplication exists there is only startup work to coordinate.
-    // Once Houdini is running, every process thread must participate in the
-    // Detours transaction or installation becomes timing-dependent.
-    return QCoreApplication::instance()
-        ? attachInlineHook(original, replacement)
-        : attachStartupHook(original, replacement);
+    // This DLL's worker starts after the loader lock is released, but Houdini
+    // can already have several active threads before QApplication exists.
+    // Always enlist every process thread so early menu-constructor hooks are
+    // installed with the same safety guarantees as later hooks.
+    return attachInlineHook(original, replacement);
 }
 
 // The r(...) field in Houdini's .ui resources is returned by
@@ -1903,9 +1915,12 @@ bool patchUITextPaintVtable(HMODULE ui, const char *vtableSymbol,
         if (!VirtualProtect(&vtable[i], sizeof(void *), PAGE_READWRITE,
                             &oldProtection))
             return false;
-        vtable[i] = hook;
+        void *observed = InterlockedCompareExchangePointer(
+            reinterpret_cast<PVOID volatile *>(&vtable[i]), hook, paint);
         DWORD ignored = 0;
         VirtualProtect(&vtable[i], sizeof(void *), oldProtection, &ignored);
+        if (observed != paint)
+            return observed == hook;
         FlushInstructionCache(GetCurrentProcess(), &vtable[i], sizeof(void *));
         ++g_hookSlotCount;
         return true;
@@ -2030,7 +2045,10 @@ std::string translateTextToUtf8(const char *text) {
         return {};
     const QString q = QString::fromUtf8(text);
     const QString t = displayTranslation(q);
-    return t.isEmpty() ? std::string() : std::string(t.toUtf8());
+    if (t.isEmpty())
+        return {};
+    const QByteArray utf8 = t.toUtf8();
+    return std::string(utf8.constData(), static_cast<size_t>(utf8.size()));
 }
 
 using RVAddTextFn = void (*)(void *, const char *, void *, float, float, float,
@@ -2404,6 +2422,13 @@ public:
                     g_editingWidget = nullptr;
                 }
             }
+        } else if (type == QEvent::Destroy &&
+                   g_editingWidget.data() == object) {
+            // A private Houdini editor is not guaranteed to emit FocusOut
+            // before destruction. Do not leave the render-thread fast guard
+            // permanently active after its QPointer has been cleared.
+            g_editingActive.store(false, std::memory_order_release);
+            g_editingWidget = nullptr;
         }
         if (type == QEvent::Show || type == QEvent::Polish ||
             type == QEvent::LayoutRequest || type == QEvent::ActionAdded) {
@@ -2547,15 +2572,18 @@ void loadDictionariesFromDir(const std::wstring &dir) {
               });
     bool formalDictionaryLoaded = false;
     for (const std::wstring &name : names) {
+        bool hasUsableTranslations = false;
         const bool loaded = loadTranslationsFromJson(
-            translationsDir + L"\\" + name);
+            translationsDir + L"\\" + name, &hasUsableTranslations);
         if (_wcsicmp(name.c_str(), L"dictionary_zh.json") == 0)
-            formalDictionaryLoaded = loaded;
+            formalDictionaryLoaded = loaded && hasUsableTranslations;
     }
     // Never promote the rough development dictionary to the sole runtime
     // source when the formal dictionary is missing or malformed.
-    if (!formalDictionaryLoaded)
+    if (!formalDictionaryLoaded) {
         g_translations.clear();
+        g_templateDefinitions.clear();
+    }
     g_dictionaryEntries.clear();
     g_dictionaryEntries.reserve(g_translations.size());
     for (auto &entry : g_translations) {
@@ -2587,7 +2615,8 @@ void loadDictionariesFromDir(const std::wstring &dir) {
     g_placeholderTemplates.finalize();
     g_templateDefinitions.clear();
     g_translations.clear();
-    g_dictionaryReady.store(true, std::memory_order_release);
+    g_dictionaryReady.store(formalDictionaryLoaded,
+                            std::memory_order_release);
 }
 
 void runOnGuiThread(QApplication *app) {
@@ -2669,10 +2698,13 @@ DWORD workerMain() {
     // DSO refresh cannot unload their code while patched call sites still
     // reference it.
     HMODULE pinnedModule = nullptr;
-    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
-                           GET_MODULE_HANDLE_EX_FLAG_PIN,
-                       reinterpret_cast<LPCWSTR>(g_moduleHandle),
-                       &pinnedModule);
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_PIN,
+                           reinterpret_cast<LPCWSTR>(g_moduleHandle),
+                           &pinnedModule) ||
+        !pinnedModule) {
+        return 1;
+    }
     // Capture the two native menu item constructors before dictionary parsing.
     // Parsing a large dictionary can overlap Houdini's menu construction; if
     // the constructor hooks are installed afterwards, both sentinels remain

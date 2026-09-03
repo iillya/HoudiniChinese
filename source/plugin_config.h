@@ -114,6 +114,9 @@ inline bool write(const QString &configPath, const Values &values,
 
     QSettings settings(configPath, QSettings::IniFormat);
     settings.setAtomicSyncRequired(true);
+    // The INI has one explicit schema. Rewriting it removes stale or unknown
+    // keys instead of silently carrying unsupported settings forward.
+    settings.clear();
     settings.setValue(QStringLiteral("Plugin/version"), kVersion);
     settings.setValue(
         QStringLiteral("Hotkey/shortcut"),

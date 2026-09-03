@@ -45,4 +45,17 @@ inline LookupKey normalizedFallbackKey(const QString &trimmed) {
     return result;
 }
 
+inline QString preserveOuterWhitespace(const QString &source,
+                                       const QString &replacement) {
+    qsizetype begin = 0;
+    qsizetype end = source.size();
+    while (begin < end && source[begin].isSpace())
+        ++begin;
+    while (end > begin && source[end - 1].isSpace())
+        --end;
+    if (begin == 0 && end == source.size())
+        return replacement;
+    return source.left(begin) + replacement + source.mid(end);
+}
+
 } // namespace HoudiniChineseDisplayText

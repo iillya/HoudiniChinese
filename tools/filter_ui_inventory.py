@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import tempfile
 from typing import Iterable
 
 
@@ -152,9 +153,17 @@ def sort_key(item: dict[str, object]) -> tuple[str, str]:
 
 def atomic_write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, path)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="", delete=False,
+                dir=path.parent, prefix=f".{path.name}.", suffix=".tmp") as stream:
+            temporary = Path(stream.name)
+            stream.write(text)
+        os.replace(temporary, path)
+    finally:
+        if temporary:
+            temporary.unlink(missing_ok=True)
 
 
 def write_translation_file(path: Path, identifier: str, description: str,
@@ -173,20 +182,27 @@ def write_translation_file(path: Path, identifier: str, description: str,
 def write_review_index(path: Path,
                        buckets: dict[str, list[dict[str, object]]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    with temporary.open("w", encoding="utf-8", newline="") as stream:
-        writer = csv.writer(stream, delimiter="\t")
-        writer.writerow(("bucket", "record_count", "text", "kinds", "sources"))
-        for bucket, items in buckets.items():
-            for item in items:
-                writer.writerow((
-                    bucket,
-                    int(item.get("record_count", 0)),
-                    str(item["text"]),
-                    "|".join(str(value) for value in item.get("kinds", [])),
-                    "|".join(str(value) for value in item.get("sources", [])),
-                ))
-    os.replace(temporary, path)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="", delete=False,
+                dir=path.parent, prefix=f".{path.name}.", suffix=".tmp") as stream:
+            temporary = Path(stream.name)
+            writer = csv.writer(stream, delimiter="\t")
+            writer.writerow(("bucket", "record_count", "text", "kinds", "sources"))
+            for bucket, items in buckets.items():
+                for item in items:
+                    writer.writerow((
+                        bucket,
+                        int(item.get("record_count", 0)),
+                        str(item["text"]),
+                        "|".join(str(value) for value in item.get("kinds", [])),
+                        "|".join(str(value) for value in item.get("sources", [])),
+                    ))
+        os.replace(temporary, path)
+    finally:
+        if temporary:
+            temporary.unlink(missing_ok=True)
 
 
 def filter_inventory(document: dict[str, object], translated_keys: set[str],

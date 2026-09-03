@@ -4,8 +4,7 @@
 Run this script with Houdini's ``hython`` so the same pass can inspect both
 on-disk resources and the operator/parameter registry exposed by ``hou``::
 
-    "C:\\Program Files\\Side Effects Software\\Houdini 22.0.368\\bin\\hython.exe" \
-        tools\\extract_houdini_inventory.py
+    "%HFS%\\bin\\hython.exe" tools\\extract_houdini_inventory.py
 
 The output is an inventory, not a production dictionary.  Extraction applies
 only structural validation; likely identifiers/noise remain present and are
@@ -25,6 +24,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import time
 from typing import Iterable, Iterator
 import xml.etree.ElementTree as ET
@@ -37,6 +37,10 @@ DEFAULT_OUTPUT = (
 DEFAULT_PENDING = (
     ROOT / "translations" / "inventory" /
     "houdini_inventory_missing_zh.json"
+)
+SUPPORTED_HOUDINI_RELEASES = {(20, 5), (21, 0), (22, 0)}
+HOUDINI_INSTALL_NAME = re.compile(
+    r"^Houdini\s+(\d+)\.(\d+)(?:\.(\d+))?$", re.IGNORECASE
 )
 
 UI_TLV_TAG_TEXT = 0x02
@@ -61,12 +65,47 @@ def default_hfs() -> Path:
     env = os.environ.get("HFS")
     if env:
         return Path(env)
-    return Path(r"C:\Program Files\Side Effects Software\Houdini 22.0.368")
+    install_root = Path(r"C:\Program Files\Side Effects Software")
+    candidates: list[tuple[tuple[int, int, int], Path]] = []
+    try:
+        children = install_root.iterdir()
+    except OSError:
+        children = ()
+    for path in children:
+        match = HOUDINI_INSTALL_NAME.fullmatch(path.name)
+        if not match:
+            continue
+        version = tuple(int(value or 0) for value in match.groups())
+        if version[:2] not in SUPPORTED_HOUDINI_RELEASES:
+            continue
+        if (path / "houdini").is_dir():
+            candidates.append((version, path))
+    if candidates:
+        return max(candidates, key=lambda item: item[0])[1]
+    return install_root / "Houdini 22.0"
 
 
-def default_runtime_capture() -> Path:
+def houdini_release(hfs: Path) -> str:
+    match = HOUDINI_INSTALL_NAME.fullmatch(hfs.name)
+    if match:
+        return f"{int(match.group(1))}.{int(match.group(2))}"
+    version_header = hfs / "toolkit" / "include" / "SYS" / "SYS_Version.h"
+    try:
+        header = version_header.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return "22.0"
+    match = re.search(
+        r'^\s*#define\s+SYS_VERSION_RELEASE\s+"?(\d+\.\d+)',
+        header,
+        re.MULTILINE,
+    )
+    return match.group(1) if match else "22.0"
+
+
+def default_runtime_capture(hfs: Path | None = None) -> Path:
+    release = houdini_release(hfs or default_hfs())
     return (
-        Path.home() / "Documents" / "houdini22.0" / "packages" /
+        Path.home() / "Documents" / f"houdini{release}" / "packages" /
         "HoudiniChinese" / "translations" /
         "untranslated_captured.pending.json"
     )
@@ -491,6 +530,21 @@ def serialize_inventory(inventory: Inventory, dictionary_keys: set[str]) -> dict
     }
 
 
+def atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="\n", delete=False,
+                dir=path.parent, prefix=f".{path.name}.", suffix=".tmp") as stream:
+            temporary = Path(stream.name)
+            stream.write(text)
+        os.replace(temporary, path)
+    finally:
+        if temporary:
+            temporary.unlink(missing_ok=True)
+
+
 def write_pending(path: Path, document: dict[str, object]) -> None:
     translations = {
         str(item["text"]): ""
@@ -504,8 +558,8 @@ def write_pending(path: Path, document: dict[str, object]) -> None:
         "description": "统一无损库存中的英文未命中词条；需审核翻译后再合并正式词典",
         "translations": translations,
     }
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(output, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(
+        path, json.dumps(output, ensure_ascii=False, indent=2) + "\n")
 
 
 def main() -> int:
@@ -538,7 +592,7 @@ def main() -> int:
     registry_started = time.perf_counter()
     hou_loaded = False if args.no_hou else scan_hou_registry(inventory)
     print(f"hou registry seconds: {time.perf_counter() - registry_started:.2f}", flush=True)
-    runtime_paths = args.runtime_capture or [default_runtime_capture()]
+    runtime_paths = args.runtime_capture or [default_runtime_capture(hfs)]
     runtime_files_loaded = scan_runtime_captures(runtime_paths, inventory)
     print(f"runtime captures loaded: {runtime_files_loaded}", flush=True)
 
@@ -553,8 +607,8 @@ def main() -> int:
     document["hou_registry_loaded"] = hou_loaded
     document["runtime_capture_files_loaded"] = runtime_files_loaded
 
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    atomic_write_text(
+        args.output, json.dumps(document, ensure_ascii=False, indent=2) + "\n")
     write_pending(args.pending_output, document)
 
     stats = document["stats"]

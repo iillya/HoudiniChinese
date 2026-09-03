@@ -73,6 +73,19 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(extractor.scan_runtime_captures([capture], inventory), 1)
             self.assertEqual(set(inventory.entries), {"Runtime Label", "case", "Case"})
 
+    def test_atomic_text_write_replaces_complete_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "nested" / "inventory.json"
+            extractor.atomic_write_text(output, "first\n")
+            extractor.atomic_write_text(output, "second\n")
+            self.assertEqual(output.read_text(encoding="utf-8"), "second\n")
+            self.assertFalse(output.with_suffix(".json.tmp").exists())
+
+    def test_runtime_capture_path_follows_target_houdini_release(self):
+        capture = extractor.default_runtime_capture(
+            Path(r"C:\Program Files\Side Effects Software\Houdini 21.0.999"))
+        self.assertIn("houdini21.0", capture.parts)
+
 
 if __name__ == "__main__":
     unittest.main()

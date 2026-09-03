@@ -33,8 +33,8 @@ Documents\houdiniX.Y\packages\
 
 卸载时关闭 Houdini，删除以下两个目标即可，不会创建额外启动器或安装记录：
 
-- `%USERPROFILE%\Documents\houdini22.0\packages\HoudiniChinese.json`
-- `%USERPROFILE%\Documents\houdini22.0\packages\HoudiniChinese\`
+- `%USERPROFILE%\Documents\houdiniX.Y\packages\HoudiniChinese.json`
+- `%USERPROFILE%\Documents\houdiniX.Y\packages\HoudiniChinese\`
 
 ## 设计边界
 
@@ -64,6 +64,10 @@ Qt 6 x64 MSVC SDK，然后运行 `source\build.bat`。脚本会自动读取 Houd
 版本和 Qt DLL 版本；也可用 `HFS` 与 `QT6_BASELINE` 显式选择目标。可发布
 内容位于 `build\out\package\`；同级 DLL 只是构建产物。
 
+构建输出目录带有专用归属标记。默认输出和矩阵输出可安全重复生成；若通过
+`HOUDINI_CHINESE_OUT` 指向一个已经存在的自定义目录，该目录必须是之前由本
+项目创建的构建目录，否则脚本会拒绝清理，避免误删其他文件。
+
 本机装有多个 Houdini 版本时，运行 `source\build_matrix.ps1`。脚本会为每个
 检测到的 Qt 6 HDK 建立独立输出目录，并跳过缺少匹配 Qt SDK 的版本。由于
 HDK ABI 可以在版本间变化，多版本兼容采用“每版本单独二进制”，不生成一个
@@ -90,7 +94,7 @@ build\                  编译、测试及本地工具运行环境（Git 忽略�
 用 Houdini 自带的 `hython` 运行统一库存提取器：
 
 ```text
-"C:\Program Files\Side Effects Software\Houdini 22.0.368\bin\hython.exe" tools\extract_houdini_inventory.py
+"%HFS%\bin\hython.exe" tools\extract_houdini_inventory.py
 ```
 
 它会解析 Houdini 编译 UI、`config/Dialogs`、文本 UI 资源，并通过官方

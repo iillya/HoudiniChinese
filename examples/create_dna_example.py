@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import hou
 
 hou.hipFile.clear(suppress_save_prompt=True)
@@ -98,6 +100,4 @@ obj.layoutChildren()
 hou.playbar.setFrameRange(1, 240)
 hou.playbar.setPlaybackRange(1, 240)
 hou.setFrame(1)
-hou.hipFile.save(
-    r"C:\Users\liuwenbo\Desktop\Chinese\HoudiniChinese\examples\animated_dna_helix_test.hip"
-)
+hou.hipFile.save(str(Path(__file__).resolve().with_name("animated_dna_helix_test.hip")))

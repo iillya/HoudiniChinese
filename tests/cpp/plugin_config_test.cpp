@@ -51,6 +51,7 @@ int main() {
         settings.setValue(QStringLiteral("Hotkey/shortcut"),
                           QStringLiteral("Ctrl+Shift+L"));
         settings.setValue(QStringLiteral("Capture/enabled"), true);
+        settings.setValue(QStringLiteral("Legacy/unused"), 1);
         settings.sync();
         assert(settings.status() == QSettings::NoError);
     }
@@ -66,6 +67,10 @@ int main() {
     assert(error.isEmpty());
     assert(values.toggleShortcut == QKeySequence(QStringLiteral("Alt+F9")));
     assert(values.captureEnabled);
+    {
+        QSettings settings(configPath, QSettings::IniFormat);
+        assert(!settings.contains(QStringLiteral("Legacy/unused")));
+    }
 
     {
         QSettings settings(configPath, QSettings::IniFormat);

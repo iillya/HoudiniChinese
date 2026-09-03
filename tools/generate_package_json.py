@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import os
 import re
+import tempfile
 from pathlib import Path
 
 
@@ -18,11 +20,17 @@ def generate(template: Path, output: Path, release: str) -> None:
     if source.count("@HOUDINI_VERSION@") != 1:
         raise ValueError("package template must contain exactly one version token")
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(
-        source.replace("@HOUDINI_VERSION@", release),
-        encoding="utf-8",
-        newline="\n",
-    )
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", newline="\n", delete=False,
+                dir=output.parent, prefix=f".{output.name}.", suffix=".tmp") as stream:
+            temporary = Path(stream.name)
+            stream.write(source.replace("@HOUDINI_VERSION@", release))
+        os.replace(temporary, output)
+    finally:
+        if temporary:
+            temporary.unlink(missing_ok=True)
 
 
 def main() -> int:

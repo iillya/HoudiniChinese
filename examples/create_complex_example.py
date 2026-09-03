@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import hou
 
 hou.hipFile.clear(suppress_save_prompt=True)
@@ -57,13 +59,13 @@ subdivide = geo.createNode("subdivide", "Optional_Smooth_Preview")
 subdivide.setInput(0, normal)
 subdivide.bypass(True)
 
-switch = geo.createNode("switch", "Choose_Final_Quality")
-switch.setInput(0, normal)
-switch.setInput(1, subdivide)
-switch.parm("input").set(0)
+quality_switch = geo.createNode("switch", "Choose_Final_Quality")
+quality_switch.setInput(0, normal)
+quality_switch.setInput(1, subdivide)
+quality_switch.parm("input").set(0)
 
 output = geo.createNode("null", "OUTPUT_PROCEDURAL_CITY")
-output.setInput(0, switch)
+output.setInput(0, quality_switch)
 output.setDisplayFlag(True)
 output.setRenderFlag(True)
 
@@ -71,7 +73,7 @@ for node in (grid, scatter, box, copy):
     node.setColor(hou.Color((0.35, 0.55, 0.85)))
 for node in (ground, roads, road_xform, road_merge):
     node.setColor(hou.Color((0.55, 0.45, 0.30)))
-for node in (city_merge, color, normal, subdivide, switch, output):
+for node in (city_merge, color, normal, subdivide, quality_switch, output):
     node.setColor(hou.Color((0.30, 0.70, 0.45)))
 
 geo.layoutChildren()
@@ -84,6 +86,4 @@ light = obj.createNode("hlight", "Key_Light_Softbox")
 light.parmTuple("t").set((6, 12, 8))
 
 obj.layoutChildren()
-hou.hipFile.save(
-    r"C:\Users\liuwenbo\Desktop\Chinese\HoudiniChinese\examples\complex_procedural_city_test.hip"
-)
+hou.hipFile.save(str(Path(__file__).resolve().with_name("complex_procedural_city_test.hip")))

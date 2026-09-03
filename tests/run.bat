@@ -26,9 +26,11 @@ cl /nologo /O2 /W4 /WX /EHsc /std:c++17 /utf-8 ^
    /Fe:"%TESTOUT%\translation_json_test.exe"
 if errorlevel 1 exit /b 1
 
+set "ROUGH_DICTIONARY_ARG="
+if exist "%ROOT%\translations\drafts\dictionary_rough_zh.json" set ROUGH_DICTIONARY_ARG="%ROOT%\translations\drafts\dictionary_rough_zh.json"
 "%TESTOUT%\translation_json_test.exe" ^
    "%ROOT%\translations\dictionary_zh.json" ^
-   "%ROOT%\translations\drafts\dictionary_rough_zh.json" ^
+   %ROUGH_DICTIONARY_ARG% ^
    "%ROOT%\translations\templates_zh.json"
 if errorlevel 1 exit /b 1
 
@@ -104,13 +106,16 @@ if errorlevel 1 exit /b 1
 "%TESTOUT%\utf8_text_test.exe"
 if errorlevel 1 exit /b 1
 
-python -c "import ast,pathlib; [ast.parse(pathlib.Path(p).read_text(encoding='utf-8')) for p in (r'%ROOT%\tools\extract_houdini_inventory.py', r'%ROOT%\tools\filter_ui_inventory.py', r'%ROOT%\tools\rough_translate_pending.py', r'%ROOT%\tools\generate_package_json.py', r'%ROOT%\tests\python\test_extract_houdini_inventory.py', r'%ROOT%\tests\python\test_filter_ui_inventory.py', r'%ROOT%\tests\python\test_package_assets.py')]"
+python -c "import ast,pathlib; [ast.parse(pathlib.Path(p).read_text(encoding='utf-8')) for p in (r'%ROOT%\tools\extract_houdini_inventory.py', r'%ROOT%\tools\filter_ui_inventory.py', r'%ROOT%\tools\rough_translate_pending.py', r'%ROOT%\tools\generate_package_json.py', r'%ROOT%\tests\python\test_extract_houdini_inventory.py', r'%ROOT%\tests\python\test_filter_ui_inventory.py', r'%ROOT%\tests\python\test_package_assets.py', r'%ROOT%\tests\python\test_rough_translate_pending.py', r'%ROOT%\examples\create_dna_example.py', r'%ROOT%\examples\create_complex_example.py')]"
 if errorlevel 1 exit /b 1
 
 python "%ROOT%\tests\python\test_extract_houdini_inventory.py"
 if errorlevel 1 exit /b 1
 
 python "%ROOT%\tests\python\test_filter_ui_inventory.py"
+if errorlevel 1 exit /b 1
+
+python "%ROOT%\tests\python\test_rough_translate_pending.py"
 if errorlevel 1 exit /b 1
 
 python "%ROOT%\tests\python\test_package_assets.py"

@@ -11,6 +11,7 @@ bool check(bool condition, const char *message) {
 
 int main() {
     using HoudiniChineseDisplayText::normalizedFallbackKey;
+    using HoudiniChineseDisplayText::preserveOuterWhitespace;
     if (!check(normalizedFallbackKey(QStringLiteral("&Save")).text ==
                    QStringLiteral("Save"),
                "leading mnemonic is removed") ||
@@ -32,7 +33,15 @@ int main() {
         !check(normalizedFallbackKey(QStringLiteral("Save *")).text ==
                    QStringLiteral("Save") &&
                    normalizedFallbackKey(QStringLiteral("Save *")).modified,
-               "modified suffix is separated")) return 1;
+               "modified suffix is separated") ||
+        !check(preserveOuterWhitespace(QStringLiteral("  Save\t"),
+                                       QStringLiteral("保存")) ==
+                   QStringLiteral("  保存\t"),
+               "lookup trimming does not remove display whitespace") ||
+        !check(preserveOuterWhitespace(QStringLiteral("Save"),
+                                       QStringLiteral("保存")) ==
+                   QStringLiteral("保存"),
+               "untrimmed labels return the replacement directly")) return 1;
     std::cout << "display_text_test: OK\n";
     return 0;
 }
