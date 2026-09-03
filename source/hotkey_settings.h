@@ -58,6 +58,7 @@ public:
         error_ = new QLabel(this);
         error_->setObjectName(QStringLiteral("hotkeyError"));
         error_->setWordWrap(true);
+        error_->hide();
         layout->addWidget(error_);
 
         auto *buttons = new QHBoxLayout;
@@ -77,14 +78,14 @@ public:
 
         connect(capture_, &QPushButton::clicked, this, [this] {
             listening_ = true;
-            error_->clear();
+            clearError();
             ok_->setEnabled(false);
             capture_->setText(QStringLiteral("等待按键…"));
             capture_->setFocus();
         });
         connect(reset, &QPushButton::clicked, this, [this] {
             pendingKey_ = HoudiniChineseConfig::kDefaultToggleKey;
-            error_->clear();
+            clearError();
             stopListening();
         });
         connect(cancel, &QPushButton::clicked, this, [this] { reject(); });
@@ -108,7 +109,7 @@ protected:
         QString error;
         if (!HoudiniChineseConfig::saveToggleKey(
                 configPath_, pendingKey_, &error)) {
-            error_->setText(QStringLiteral("保存失败：") + error);
+            showError(QStringLiteral("保存失败：") + error);
             return;
         }
         currentKey_ = pendingKey_;
@@ -158,17 +159,27 @@ protected:
         }
         if (key->modifiers() != Qt::NoModifier ||
             !HoudiniChineseConfig::isSupportedToggleKey(key->key())) {
-            error_->setText(QStringLiteral(
+            showError(QStringLiteral(
                 "请按单个字母、数字、功能键或导航键，不使用组合键。"));
             return true;
         }
         pendingKey_ = key->key();
-        error_->clear();
+        clearError();
         stopListening();
         return true;
     }
 
 private:
+    void clearError() {
+        error_->clear();
+        error_->hide();
+    }
+
+    void showError(const QString &message) {
+        error_->setText(message);
+        error_->show();
+    }
+
     void stopListening() {
         listening_ = false;
         ok_->setEnabled(true);
