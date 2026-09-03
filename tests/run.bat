@@ -84,7 +84,7 @@ cl /nologo /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 ^
    "%ROOT%\tests\cpp\plugin_config_test.cpp" ^
    /Fo:"%TESTOUT%\plugin_config_test.obj" ^
    /Fe:"%TESTOUT%\plugin_config_test.exe" ^
-   /link /LIBPATH:"%QT%\lib" Qt6Core.lib
+   /link /LIBPATH:"%QT%\lib" Qt6Core.lib Qt6Gui.lib
 if errorlevel 1 exit /b 1
 
 "%TESTOUT%\plugin_config_test.exe"

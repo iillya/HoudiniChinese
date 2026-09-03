@@ -5,21 +5,24 @@
 #include <QtCore/QSettings>
 #include <QtCore/QString>
 #include <QtCore/Qt>
+#include <QtGui/QKeySequence>
 
 namespace HoudiniChineseConfig {
 
 constexpr int kVersion = 1;
-constexpr int kDefaultToggleKey = Qt::Key_F3;
+
+inline QKeySequence defaultToggleShortcut() {
+    return QKeySequence(Qt::Key_F3);
+}
 
 struct Values final {
-    int toggleQtKey = kDefaultToggleKey;
+    QKeySequence toggleShortcut = defaultToggleShortcut();
     bool captureEnabled = false;
 };
 
-inline bool isSupportedToggleKey(int key) noexcept {
+inline bool isSupportedBaseKey(int key) noexcept {
     if ((key >= Qt::Key_F1 && key <= Qt::Key_F24) ||
-        (key >= Qt::Key_A && key <= Qt::Key_Z) ||
-        (key >= Qt::Key_0 && key <= Qt::Key_9)) {
+        (key >= Qt::Key_Space && key <= Qt::Key_AsciiTilde)) {
         return true;
     }
     switch (key) {
@@ -41,6 +44,30 @@ inline bool isSupportedToggleKey(int key) noexcept {
     default:
         return false;
     }
+}
+
+inline bool isSupportedShortcut(const QKeySequence &shortcut) noexcept {
+    if (shortcut.count() != 1)
+        return false;
+    const QKeyCombination combination = shortcut[0];
+    const int key = combination.key();
+    if (!isSupportedBaseKey(key))
+        return false;
+    if (key >= Qt::Key_F1 && key <= Qt::Key_F24)
+        return true;
+    const Qt::KeyboardModifiers modifiers =
+        combination.keyboardModifiers();
+    return modifiers.testFlag(Qt::ControlModifier) ||
+           modifiers.testFlag(Qt::AltModifier) ||
+           modifiers.testFlag(Qt::MetaModifier);
+}
+
+inline bool shouldActivateShortcut(const QKeySequence &configured,
+                                   QKeyCombination released,
+                                   bool autoRepeat,
+                                   bool shortcutInputBlocked) noexcept {
+    return !autoRepeat && !shortcutInputBlocked && configured.count() == 1 &&
+           released == configured[0];
 }
 
 inline QString path(const QString &pluginDirectory) {
@@ -76,7 +103,7 @@ inline bool write(const QString &configPath, const Values &values,
     if (error)
         error->clear();
     if (configPath.isEmpty() ||
-        !isSupportedToggleKey(values.toggleQtKey)) {
+        !isSupportedShortcut(values.toggleShortcut)) {
         setError(error, QStringLiteral("无效的配置路径或快捷键。"));
         return false;
     }
@@ -88,8 +115,9 @@ inline bool write(const QString &configPath, const Values &values,
     QSettings settings(configPath, QSettings::IniFormat);
     settings.setAtomicSyncRequired(true);
     settings.setValue(QStringLiteral("Plugin/version"), kVersion);
-    settings.setValue(QStringLiteral("Hotkey/toggleQtKey"),
-                      values.toggleQtKey);
+    settings.setValue(
+        QStringLiteral("Hotkey/shortcut"),
+        values.toggleShortcut.toString(QKeySequence::PortableText));
     settings.setValue(QStringLiteral("Capture/enabled"),
                       values.captureEnabled);
     settings.sync();
@@ -128,11 +156,11 @@ inline Values load(const QString &configPath, QString *error = nullptr) {
         return result;
     }
 
-    bool keyOk = false;
-    const int key = settings.value(
-        QStringLiteral("Hotkey/toggleQtKey"), -1).toInt(&keyOk);
-    if (keyOk && isSupportedToggleKey(key)) {
-        result.toggleQtKey = key;
+    const QKeySequence shortcut = QKeySequence::fromString(
+        settings.value(QStringLiteral("Hotkey/shortcut")).toString(),
+        QKeySequence::PortableText);
+    if (isSupportedShortcut(shortcut)) {
+        result.toggleShortcut = shortcut;
     } else {
         setError(error, QStringLiteral("快捷键配置无效，使用 F3。"));
     }
@@ -147,15 +175,16 @@ inline Values load(const QString &configPath, QString *error = nullptr) {
     return result;
 }
 
-inline bool saveToggleKey(const QString &configPath, int key,
-                          QString *error = nullptr) {
-    if (!isSupportedToggleKey(key)) {
+inline bool saveToggleShortcut(const QString &configPath,
+                               const QKeySequence &shortcut,
+                               QString *error = nullptr) {
+    if (!isSupportedShortcut(shortcut)) {
         if (error)
             *error = QStringLiteral("无效的快捷键。");
         return false;
     }
     Values values = load(configPath, error);
-    values.toggleQtKey = key;
+    values.toggleShortcut = shortcut;
     return write(configPath, values, error);
 }
 

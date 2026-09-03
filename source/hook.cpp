@@ -133,7 +133,8 @@ QString findDictionaryExact(const QString &key) {
 bool g_hooksInstalled = false;
 HMODULE g_moduleHandle = nullptr;
 
-int g_toggleKey = HoudiniChineseConfig::kDefaultToggleKey;
+QKeySequence g_toggleShortcut =
+    HoudiniChineseConfig::defaultToggleShortcut();
 bool g_hotkeyDialogOpen = false;
 QPointer<HoudiniChineseHotkeyDialog> g_hotkeyDialog;
 QString g_configPath;
@@ -1410,9 +1411,12 @@ void openHotkeyDialog() {
         g_hotkeyDialog->activateWindow();
         return;
     }
+    // Set the guard before constructing/showing the editor. This guarantees
+    // that the key release completing a newly recorded shortcut cannot also
+    // reach the global language-toggle handler.
+    g_hotkeyDialogOpen = true;
     auto *dialog = new HoudiniChineseHotkeyDialog(
-        QApplication::activeWindow(), g_toggleKey, g_hotkeyDialogOpen,
-        g_configPath);
+        QApplication::activeWindow(), g_toggleShortcut, g_configPath);
     g_hotkeyDialog = dialog;
     QObject::connect(dialog, &QObject::destroyed, [] {
         g_hotkeyDialog = nullptr;
@@ -2343,10 +2347,13 @@ public:
                 return true;
             }
         }
-        if (type == QEvent::KeyRelease && !g_hotkeyDialogOpen) {
+        if (type == QEvent::KeyRelease) {
             const auto *key = static_cast<QKeyEvent *>(event);
-            if (!key->isAutoRepeat() && key->key() == g_toggleKey &&
-                key->modifiers() == Qt::NoModifier) {
+            const bool shortcutInputBlocked = g_hotkeyDialogOpen ||
+                QApplication::activeModalWidget();
+            if (HoudiniChineseConfig::shouldActivateShortcut(
+                    g_toggleShortcut, key->keyCombination(),
+                    key->isAutoRepeat(), shortcutInputBlocked)) {
                 toggleLanguage();
                 return true;
             }
@@ -2581,7 +2588,7 @@ void runOnGuiThread(QApplication *app) {
         HoudiniChineseConfig::load(g_configPath);
     HoudiniChineseCapture::initialize(
         pluginDirectory, app, config.captureEnabled);
-    g_toggleKey = config.toggleQtKey;
+    g_toggleShortcut = config.toggleShortcut;
 
     // Retry the private menu hooks after QApplication exists. A Detours
     // transaction can race Houdini worker-thread creation during startup.
