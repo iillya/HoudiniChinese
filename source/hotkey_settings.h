@@ -2,18 +2,19 @@
 
 #include "plugin_config.h"
 
+#include <QtCore/QEvent>
+#include <QtCore/QSet>
 #include <QtGui/QFont>
+#include <QtGui/QKeyEvent>
 #include <QtGui/QKeySequence>
-#include <QtWidgets/QApplication>
 #include <QtWidgets/QDialog>
 #include <QtWidgets/QHBoxLayout>
-#include <QtWidgets/QKeySequenceEdit>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QVBoxLayout>
 
-// Plug-in-owned UI. It edits one portable, single-chord shortcut and never
-// modifies Houdini's shortcut table or scene data.
+// Plug-in-owned UI. Keyboard capture is scoped to the large capture button;
+// it never installs an application-wide event filter or changes Houdini data.
 class HoudiniChineseHotkeyDialog final : public QDialog {
 public:
     HoudiniChineseHotkeyDialog(QWidget *parent,
@@ -25,23 +26,21 @@ public:
         setObjectName(QStringLiteral("houdini_chinese_hotkey_settings"));
         setAttribute(Qt::WA_DeleteOnClose);
         setWindowModality(Qt::WindowModal);
-        setFixedWidth(520);
+        setFixedWidth(640);
         setFont(QFont(QStringLiteral("Microsoft YaHei UI"), 10));
         setStyleSheet(QStringLiteral(
             "QDialog#houdini_chinese_hotkey_settings { background:#292b2e; }"
-            "QDialog#houdini_chinese_hotkey_settings QLabel { color:#d2d5d9; background:transparent; font-size:14px; }"
-            "QDialog#houdini_chinese_hotkey_settings QLabel#hotkeyInstruction { color:#aeb3b9; }"
-            "QDialog#houdini_chinese_hotkey_settings QLabel#hotkeyFieldLabel { color:#f1f3f5; font-weight:600; }"
-            "QDialog#houdini_chinese_hotkey_settings QLabel#hotkeyHint { color:#92989f; font-size:12px; }"
-            "QDialog#houdini_chinese_hotkey_settings QLabel#hotkeyError { color:#ff9f96; font-size:12px; }"
-            "QDialog#houdini_chinese_hotkey_settings QKeySequenceEdit { background:transparent; border:0; }"
-            "QDialog#houdini_chinese_hotkey_settings QKeySequenceEdit QLineEdit { color:#f2f4f6; background:#202225; border:1px solid #50545a; border-radius:5px; padding:7px 10px; min-height:24px; font-size:15px; selection-background-color:#3979b8; }"
-            "QDialog#houdini_chinese_hotkey_settings QKeySequenceEdit QLineEdit:focus { border-color:#5b9bd5; }"
-            "QDialog#houdini_chinese_hotkey_settings QPushButton { color:#d9dcdf; background:#383b3f; border:1px solid #50545a; border-radius:5px; padding:5px 14px; min-width:62px; min-height:28px; font-size:14px; }"
+            "QDialog#houdini_chinese_hotkey_settings QLabel { color:#d2d5d9; background:transparent; font-size:20px; }"
+            "QDialog#houdini_chinese_hotkey_settings QLabel#hotkeyInstruction { color:#eef0f2; }"
+            "QDialog#houdini_chinese_hotkey_settings QLabel#hotkeyHint { color:#a5abb2; }"
+            "QDialog#houdini_chinese_hotkey_settings QLabel#hotkeyError { color:#ff9f96; }"
+            "QDialog#houdini_chinese_hotkey_settings QPushButton { color:#e6e8ea; background:#383b3f; border:1px solid #50545a; border-radius:5px; padding:7px 16px; min-height:30px; font-size:20px; }"
             "QDialog#houdini_chinese_hotkey_settings QPushButton:hover { background:#45494e; border-color:#62676e; }"
             "QDialog#houdini_chinese_hotkey_settings QPushButton:pressed { background:#303337; }"
             "QDialog#houdini_chinese_hotkey_settings QPushButton:focus { border-color:#6ba7df; }"
-            "QDialog#houdini_chinese_hotkey_settings QPushButton#hotkeyReset { color:#bcc1c6; background:transparent; }"
+            "QDialog#houdini_chinese_hotkey_settings QPushButton#hotkeyCapture { color:#f2f4f6; background:#202225; border-color:#5b6067; min-height:34px; }"
+            "QDialog#houdini_chinese_hotkey_settings QPushButton#hotkeyCapture:focus { border-color:#5b9bd5; }"
+            "QDialog#houdini_chinese_hotkey_settings QPushButton#hotkeyReset { color:#c3c8cd; background:transparent; }"
             "QDialog#houdini_chinese_hotkey_settings QPushButton#hotkeyAccept { color:white; background:#3979b8; border-color:#5597d2; }"
             "QDialog#houdini_chinese_hotkey_settings QPushButton#hotkeyAccept:hover { background:#4488c7; }"
             "QDialog#houdini_chinese_hotkey_settings QPushButton:disabled { background:#34373a; color:#777c82; border-color:#464a4f; }"));
@@ -51,23 +50,18 @@ public:
         layout->setSpacing(10);
 
         auto *instruction = new QLabel(
-            QStringLiteral("选择一个不会与 Houdini 常用操作冲突的按键组合。"),
-            this);
+            QStringLiteral("点击下方按钮，然后按下新的快捷键。"), this);
         instruction->setObjectName(QStringLiteral("hotkeyInstruction"));
         layout->addWidget(instruction);
 
-        auto *fieldLabel = new QLabel(QStringLiteral("切换快捷键"), this);
-        fieldLabel->setObjectName(QStringLiteral("hotkeyFieldLabel"));
-        layout->addWidget(fieldLabel);
-
-        editor_ = new QKeySequenceEdit(currentShortcut, this);
-        editor_->setObjectName(QStringLiteral("hotkeyEditor"));
-        editor_->setMaximumSequenceLength(1);
-        editor_->setClearButtonEnabled(true);
-        layout->addWidget(editor_);
+        capture_ = new QPushButton(this);
+        capture_->setObjectName(QStringLiteral("hotkeyCapture"));
+        capture_->setAutoDefault(false);
+        capture_->installEventFilter(this);
+        layout->addWidget(capture_);
 
         auto *hint = new QLabel(
-            QStringLiteral("可用 F1–F24，或 Ctrl / Alt / Win + 普通按键。"),
+            QStringLiteral("支持 F1–F24，或 Ctrl / Alt / Win + 普通按键。"),
             this);
         hint->setObjectName(QStringLiteral("hotkeyHint"));
         layout->addWidget(hint);
@@ -94,26 +88,23 @@ public:
         buttons->addWidget(cancel);
         buttons->addWidget(ok_);
 
-        connect(editor_, &QKeySequenceEdit::keySequenceChanged,
-                this, [this](const QKeySequence &shortcut) {
-            pendingShortcut_ = shortcut;
-            validatePendingShortcut();
-        });
+        connect(capture_, &QPushButton::clicked,
+                this, [this] { beginCapture(); });
         connect(reset, &QPushButton::clicked, this, [this] {
-            editor_->setKeySequence(
-                HoudiniChineseConfig::defaultToggleShortcut());
-            editor_->setFocus();
+            pendingShortcut_ =
+                HoudiniChineseConfig::defaultToggleShortcut();
+            finishCapture();
+            clearError();
         });
         connect(cancel, &QPushButton::clicked, this, [this] { reject(); });
         connect(ok_, &QPushButton::clicked, this, [this] { accept(); });
 
-        validatePendingShortcut();
+        finishCapture();
     }
 
 protected:
     void accept() override {
-        pendingShortcut_ = editor_->keySequence();
-        if (!validatePendingShortcut())
+        if (capturing_)
             return;
         QString error;
         if (!HoudiniChineseConfig::saveToggleShortcut(
@@ -125,17 +116,85 @@ protected:
         QDialog::accept();
     }
 
-private:
-    bool validatePendingShortcut() {
-        if (!HoudiniChineseConfig::isSupportedShortcut(pendingShortcut_)) {
-            showError(QStringLiteral(
-                "请输入一个有效的单段快捷键；普通按键需配合 Ctrl、Alt 或 Win。"));
-            ok_->setEnabled(false);
-            return false;
+    void reject() override {
+        capturing_ = false;
+        swallowedReleases_.clear();
+        QDialog::reject();
+    }
+
+    bool eventFilter(QObject *object, QEvent *event) override {
+        if (object != capture_)
+            return QDialog::eventFilter(object, event);
+        if (event->type() != QEvent::ShortcutOverride &&
+            event->type() != QEvent::KeyPress &&
+            event->type() != QEvent::KeyRelease) {
+            return QDialog::eventFilter(object, event);
         }
+
+        auto *keyEvent = static_cast<QKeyEvent *>(event);
+        if (event->type() == QEvent::KeyRelease) {
+            if (capturing_ || swallowedReleases_.remove(keyEvent->key())) {
+                event->accept();
+                return true;
+            }
+            return QDialog::eventFilter(object, event);
+        }
+        if (!capturing_)
+            return QDialog::eventFilter(object, event);
+        if (event->type() == QEvent::ShortcutOverride ||
+            keyEvent->isAutoRepeat()) {
+            event->accept();
+            return true;
+        }
+
+        const int key = keyEvent->key();
+        if (key == Qt::Key_Escape) {
+            swallowedReleases_.insert(key);
+            finishCapture();
+            clearError();
+            event->accept();
+            return true;
+        }
+        if (key == Qt::Key_Control || key == Qt::Key_Shift ||
+            key == Qt::Key_Alt || key == Qt::Key_Meta ||
+            key == Qt::Key_AltGr) {
+            capture_->setText(QStringLiteral("等待组合键…"));
+            event->accept();
+            return true;
+        }
+
+        const QKeySequence candidate(keyEvent->keyCombination());
+        if (!HoudiniChineseConfig::isSupportedShortcut(candidate)) {
+            showError(QStringLiteral(
+                "普通按键需配合 Ctrl、Alt 或 Win；也可以直接使用功能键。"));
+            event->accept();
+            return true;
+        }
+
+        pendingShortcut_ = candidate;
+        swallowedReleases_.insert(key);
+        finishCapture();
         clearError();
-        ok_->setEnabled(true);
+        event->accept();
         return true;
+    }
+
+private:
+    void beginCapture() {
+        capturing_ = true;
+        swallowedReleases_.clear();
+        clearError();
+        ok_->setEnabled(false);
+        capture_->setText(QStringLiteral("等待按键…"));
+        capture_->setFocus(Qt::MouseFocusReason);
+    }
+
+    void finishCapture() {
+        capturing_ = false;
+        ok_->setEnabled(true);
+        capture_->setText(
+            QStringLiteral("当前：") +
+            pendingShortcut_.toString(QKeySequence::NativeText));
     }
 
     void clearError() {
@@ -151,7 +210,9 @@ private:
     QKeySequence &currentShortcut_;
     const QString configPath_;
     QKeySequence pendingShortcut_;
-    QKeySequenceEdit *editor_ = nullptr;
+    bool capturing_ = false;
+    QSet<int> swallowedReleases_;
+    QPushButton *capture_ = nullptr;
     QPushButton *ok_ = nullptr;
     QLabel *error_ = nullptr;
 };
