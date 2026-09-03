@@ -21,7 +21,7 @@ struct Values final {
 };
 
 inline bool isSupportedBaseKey(int key) noexcept {
-    if ((key >= Qt::Key_F1 && key <= Qt::Key_F24) ||
+    if ((key >= Qt::Key_F1 && key <= Qt::Key_F12) ||
         (key >= Qt::Key_Space && key <= Qt::Key_AsciiTilde)) {
         return true;
     }
@@ -53,7 +53,7 @@ inline bool isSupportedShortcut(const QKeySequence &shortcut) noexcept {
     const int key = combination.key();
     if (!isSupportedBaseKey(key))
         return false;
-    if (key >= Qt::Key_F1 && key <= Qt::Key_F24)
+    if (key >= Qt::Key_F1 && key <= Qt::Key_F12)
         return true;
     const Qt::KeyboardModifiers modifiers =
         combination.keyboardModifiers();

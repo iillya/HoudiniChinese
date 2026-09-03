@@ -61,7 +61,7 @@ public:
         layout->addWidget(capture_);
 
         auto *hint = new QLabel(
-            QStringLiteral("支持 F1–F24，或 Ctrl / Alt / Win + 普通按键。"),
+            QStringLiteral("支持 F1–F12，或 Ctrl / Alt / Win + 普通按键。"),
             this);
         hint->setObjectName(QStringLiteral("hotkeyHint"));
         layout->addWidget(hint);

@@ -11,6 +11,10 @@ int main() {
     assert(HoudiniChineseConfig::isSupportedShortcut(
         QKeySequence(Qt::Key_F3)));
     assert(HoudiniChineseConfig::isSupportedShortcut(
+        QKeySequence(Qt::Key_F12)));
+    assert(!HoudiniChineseConfig::isSupportedShortcut(
+        QKeySequence(Qt::Key_F13)));
+    assert(HoudiniChineseConfig::isSupportedShortcut(
         QKeySequence(QStringLiteral("Ctrl+Shift+L"))));
     assert(!HoudiniChineseConfig::isSupportedShortcut(
         QKeySequence(QStringLiteral("A"))));
