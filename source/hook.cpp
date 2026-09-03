@@ -1411,6 +1411,11 @@ void openHotkeyDialog() {
         g_hotkeyDialog->activateWindow();
         return;
     }
+    // Houdini may not emit endLocate when a modal dialog is opened from the
+    // private menu bar. Never let that stale hover state reinterpret clicks in
+    // the dialog as additional menu-bar gestures.
+    g_languageMenuHovered.store(false, std::memory_order_release);
+    g_authorMenuHovered.store(false, std::memory_order_release);
     // Set the guard before constructing/showing the editor. This guarantees
     // that the key release completing a newly recorded shortcut cannot also
     // reach the global language-toggle handler.
@@ -1517,6 +1522,13 @@ public:
         const auto *nativeMessage = static_cast<const MSG *>(message);
         if (!nativeMessage)
             return false;
+        // A stale private-menu hover can survive while a modal window owns the
+        // mouse. Clear any half-finished menu gesture and let the dialog receive
+        // its own button presses unchanged.
+        if (g_hotkeyDialogOpen || QApplication::activeModalWidget()) {
+            armedAction_ = NativeMenuAction::None;
+            return false;
+        }
         if (nativeMessage->message == WM_SETCURSOR &&
             g_authorMenuHovered.load(std::memory_order_acquire)) {
             SetCursor(LoadCursorW(nullptr, MAKEINTRESOURCEW(32649)));
@@ -2336,7 +2348,8 @@ public:
 
     bool eventFilter(QObject *object, QEvent *event) override {
         const QEvent::Type type = event->type();
-        if ((type == QEvent::MouseButtonPress ||
+        if (!g_hotkeyDialogOpen && !QApplication::activeModalWidget() &&
+            (type == QEvent::MouseButtonPress ||
              type == QEvent::MouseButtonDblClick) &&
             event->spontaneous() &&
             g_languageMenuHovered.load(std::memory_order_acquire)) {
