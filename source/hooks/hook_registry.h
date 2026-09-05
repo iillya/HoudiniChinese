@@ -137,6 +137,9 @@
     X(hookedGraphicsTextPaint, L"Qt6Widgets.dll", \
       "?paint@QGraphicsTextItem@@UEAAXPEAVQPainter@@PEBVQStyleOptionGraphicsItem@@PEAVQWidget@@@Z", \
       "qt-graphics", "draw", "inline+iat", "graphics-scene-text-items") \
+    X(hookedQQuickComboInputUpdatePaintNode, L"Qt6Quick.dll", \
+      "?updatePaintNode@QQuickTextInput@@MEAAPEAVQSGNode@@PEAV2@PEAUUpdatePaintNodeData@QQuickItem@@@Z", \
+      "qt-quick", "context", "inline", "noneditable-combo-current-value-display-only") \
     X(hookedQQuickTextUpdateLayout, L"Qt6Quick.dll", \
       "?updateLayout@QQuickTextPrivate@@QEAAXXZ", \
       "qt-quick", "context", "inline", "qml-display-label-owner-scope") \
@@ -178,34 +181,34 @@
       "qt-quick", "measure", "inline", "qml-label-width-elision-and-layout") \
     X(hookedDrawStaticText, L"Qt6Gui.dll", \
       "?drawStaticText@QPainter@@QEAAXAEBVQPointF@@AEBVQStaticText@@@Z", \
-      "qt-static-text", "draw", "iat", "cached-static-labels") \
+      "qt-static-text", "draw", "inline+iat", "cached-static-labels") \
     X(hookedQTextLayoutDraw, L"Qt6Gui.dll", \
       "?draw@QTextLayout@@QEBAXPEAVQPainter@@AEBVQPointF@@AEBV?$QList@UFormatRange@QTextLayout@@@@AEBVQRectF@@@Z", \
-      "qt-text-layout", "draw", "iat", "item-view-and-rich-text-layout") \
+      "qt-text-layout", "draw", "inline+iat", "item-view-and-rich-text-layout") \
     X(hookedDrawPoint, L"Qt6Gui.dll", \
       "?drawText@QPainter@@QEAAXAEBVQPoint@@AEBVQString@@@Z", \
-      "qt-widgets", "draw", "iat", "widget-label-point-rect-overloads") \
+      "qt-widgets", "draw", "inline+iat", "widget-label-point-rect-overloads") \
     X(hookedDrawPointF, L"Qt6Gui.dll", \
       "?drawText@QPainter@@QEAAXAEBVQPointF@@AEBVQString@@@Z", \
-      "qt-widgets", "draw", "iat", "widget-label-point-rect-overloads") \
+      "qt-widgets", "draw", "inline+iat", "widget-label-point-rect-overloads") \
     X(hookedDrawPointF2, L"Qt6Gui.dll", \
       "?drawText@QPainter@@QEAAXAEBVQPointF@@AEBVQString@@HH@Z", \
-      "qt-widgets", "draw", "iat", "widget-label-point-rect-overloads") \
+      "qt-widgets", "draw", "inline+iat", "widget-label-point-rect-overloads") \
     X(hookedDrawRect, L"Qt6Gui.dll", \
       "?drawText@QPainter@@QEAAXAEBVQRect@@HAEBVQString@@PEAV2@@Z", \
-      "qt-widgets", "draw", "iat", "widget-label-point-rect-overloads") \
+      "qt-widgets", "draw", "inline+iat", "widget-label-point-rect-overloads") \
     X(hookedDrawRectFAlign, L"Qt6Gui.dll", \
       "?drawText@QPainter@@QEAAXAEBVQRectF@@HAEBVQString@@PEAV2@@Z", \
-      "qt-widgets", "draw", "iat", "widget-label-point-rect-overloads") \
+      "qt-widgets", "draw", "inline+iat", "widget-label-point-rect-overloads") \
     X(hookedDrawRectFOption, L"Qt6Gui.dll", \
       "?drawText@QPainter@@QEAAXAEBVQRectF@@AEBVQString@@AEBVQTextOption@@@Z", \
-      "qt-widgets", "draw", "iat", "widget-label-point-rect-overloads") \
+      "qt-widgets", "draw", "inline+iat", "widget-label-point-rect-overloads") \
     X(hookedDrawXY, L"Qt6Gui.dll", \
       "?drawText@QPainter@@QEAAXHHAEBVQString@@@Z", \
-      "qt-widgets", "draw", "iat", "widget-label-point-rect-overloads") \
+      "qt-widgets", "draw", "inline+iat", "widget-label-point-rect-overloads") \
     X(hookedDrawXYWH, L"Qt6Gui.dll", \
       "?drawText@QPainter@@QEAAXHHHHHAEBVQString@@PEAVQRect@@@Z", \
-      "qt-widgets", "draw", "iat", "widget-label-point-rect-overloads") \
+      "qt-widgets", "draw", "inline+iat", "widget-label-point-rect-overloads") \
     X(hookedStyleDrawItemText, L"Qt6Widgets.dll", \
       "?drawItemText@QStyle@@UEBAXPEAVQPainter@@AEBVQRect@@HAEBVQPalette@@_NAEBVQString@@W4ColorRole@4@@Z", \
       "qt-widgets", "draw", "style-vtable", "native-style-menu-and-list-labels") \
@@ -220,7 +223,7 @@
       "qt-widgets", "measure", "iat", "widget-label-width-and-elision") \
     X(hookedFontElide, L"Qt6Gui.dll", \
       "?elidedText@QFontMetrics@@QEBA?AVQString@@AEBV2@W4TextElideMode@Qt@@HH@Z", \
-      "qt-widgets", "measure", "iat", "widget-label-width-and-elision") \
+      "qt-widgets", "measure", "inline+iat", "widget-label-width-and-elision") \
     X(hookedFontFBRect, L"Qt6Gui.dll", \
       "?boundingRect@QFontMetricsF@@QEBA?AVQRectF@@AEBVQString@@@Z", \
       "qt-widgets", "measure", "iat", "widget-label-width-and-elision") \
@@ -229,7 +232,7 @@
       "qt-widgets", "measure", "iat", "widget-label-width-and-elision") \
     X(hookedFontFElide, L"Qt6Gui.dll", \
       "?elidedText@QFontMetricsF@@QEBA?AVQString@@AEBV2@W4TextElideMode@Qt@@NH@Z", \
-      "qt-widgets", "measure", "iat", "widget-label-width-and-elision") \
+      "qt-widgets", "measure", "inline+iat", "widget-label-width-and-elision") \
     X(hookedFontFHAdv, L"Qt6Gui.dll", \
       "?horizontalAdvance@QFontMetricsF@@QEBANAEBVQString@@H@Z", \
       "qt-widgets", "measure", "iat", "widget-label-width-and-elision") \

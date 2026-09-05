@@ -17,6 +17,7 @@ if not exist "%ROOT%\build\tests" mkdir "%ROOT%\build\tests"
 set "PATH=%QT%\bin;%HFS%\bin;%PATH%"
 set "QT_PLUGIN_PATH=%QT%\plugins"
 set "QT_QPA_PLATFORM_PLUGIN_PATH=%QT%\plugins\platforms"
+set "QML_IMPORT_PATH=%QT%\qml"
 cl /nologo /O2 /MD /W4 /WX /EHsc /std:c++20 /Zc:__cplusplus /permissive- /utf-8 ^
    /DAMD64 /DSIZEOF_VOID_P=8 /DSESI_LITTLE_ENDIAN /DSWAP_BITFIELDS ^
    /DWIN32 /D_WIN32_WINNT=0x0600 /DNOMINMAX /DSTRICT /DWIN32_LEAN_AND_MEAN ^

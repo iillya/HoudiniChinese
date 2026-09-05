@@ -70,6 +70,7 @@
 #include "hooks/hook_lifecycle.h"
 #include "translation/display_text.h"
 #include "translation/display_text_layout.h"
+#include "translation/text_context.h"
 #include "ui/hotkey_settings.h"
 #include "ui/menu_buttons.h"
 
@@ -496,17 +497,16 @@ QList<QPointer<QWindow>> g_nodeInfoWindows;
 std::array<QPointer<QWindow>, 128> g_knownQtWindows{};
 std::size_t g_nextKnownQtWindow = 0;
 QPointer<QObject> g_oneShotShortcutTarget;
-thread_local bool g_allowHoudiniUiText = false;
+using TextRole = HoudiniChineseTextContext::Role;
+using TextScope = HoudiniChineseTextContext::Scope;
 
 class ScopedAllowHoudiniUiText final {
   public:
-    ScopedAllowHoudiniUiText() : previous_(g_allowHoudiniUiText) {
-        g_allowHoudiniUiText = true;
-    }
-    ~ScopedAllowHoudiniUiText() { g_allowHoudiniUiText = previous_; }
+    explicit ScopedAllowHoudiniUiText(TextRole role = TextRole::DisplayLabel)
+        : scope_(role, true) {}
 
   private:
-    bool previous_;
+    TextScope scope_;
 };
 
 bool isHoudiniEditorTextCall() {
@@ -553,6 +553,10 @@ bool isHoudiniEditorTextCall() {
 }
 
 QString displayTranslation(const QString &text) {
+    if (HoudiniChineseTextContext::current.role == TextRole::UserValue) {
+        HoudiniChineseHooks::noteTranslationOutcome(HoudiniChineseHooks::TranslationOutcome::Protected);
+        return {};
+    }
     if (g_inDisplayTranslation)
         return {};
     DisplayTranslationGuard guard;
@@ -578,14 +582,16 @@ QString displayTranslation(const QString &text) {
         return {};
     // UI_Text owns Houdini's editable parameter strings. They are user data,
     // not UI labels, so keep them verbatim in both focused and unfocused states.
-    if (!g_allowHoudiniUiText && isHoudiniEditorTextCall()) {
+    if (HoudiniChineseTextContext::current.role == TextRole::Unknown &&
+        !HoudiniChineseTextContext::current.allowNativeText && isHoudiniEditorTextCall()) {
         HoudiniChineseHooks::noteTranslationOutcome(HoudiniChineseHooks::TranslationOutcome::Protected);
         return {};
     }
     // This common boundary also covers Houdini's native RE/RV text renderer.
     // Exclude only text belonging to the currently focused editor; unrelated
     // labels must remain translated while the user is typing.
-    if (isFocusedEditValue(text)) {
+    if (HoudiniChineseTextContext::current.role == TextRole::Unknown &&
+        isFocusedEditValue(text)) {
         HoudiniChineseHooks::noteTranslationOutcome(HoudiniChineseHooks::TranslationOutcome::Protected);
         return {};
     }
@@ -611,20 +617,8 @@ QString displayQuickLabelTranslation(const QString &text) {
 // User-entered text is data, not a UI label. Protect all standard editable
 // widgets and Houdini's private input-method based editors.
 // Offscreen paint devices need the focused-value check as well.
-bool isEditableInputWidget(const QWidget *w) {
-    if (!w)
-        return false;
-    if (qobject_cast<const QLineEdit *>(w))
-        return true;
-    if (qobject_cast<const QAbstractSpinBox *>(w))
-        return true;
-    if (const auto *cb = qobject_cast<const QComboBox *>(w))
-        return cb->isEditable();
-    if (const auto *te = qobject_cast<const QTextEdit *>(w))
-        return !te->isReadOnly();
-    if (const auto *pe = qobject_cast<const QPlainTextEdit *>(w))
-        return !pe->isReadOnly();
-    return false;
+bool isProtectedTextWidget(const QWidget *w) {
+    return HoudiniChineseTextContext::widgetRole(w) == TextRole::UserValue;
 }
 
 // Use the paint device as widget context when the Qt paint path exposes it.
@@ -679,19 +673,18 @@ bool isFocusedEditValue(const QString &text) {
     return false;
 }
 
-QString displayTranslationForDevice(QPaintDevice *dev, const QString &text) {
-    QApplication *app =
-        qobject_cast<QApplication *>(QCoreApplication::instance());
-    const bool guiThread = app && QThread::currentThread() == app->thread();
-    QWidget *w = guiThread && dev ? dynamic_cast<QWidget *>(dev) : nullptr;
-    if (isEditableInputWidget(w)) {
-        HoudiniChineseHooks::noteTranslationOutcome(HoudiniChineseHooks::TranslationOutcome::Protected);
-        return {};
-    }
-    if (w && g_editorFocus.active() && w == g_editorFocus.widget()) {
-        HoudiniChineseHooks::noteTranslationOutcome(HoudiniChineseHooks::TranslationOutcome::Protected);
-        return {}; // 画笔设备就是当前焦点输入控件 → 画的必是该输入框内容
-    }
+TextRole textRoleForDevice(QPaintDevice *device) {
+    if (!displayWorkRequested())
+        return TextRole::Unknown;
+    auto *app = QCoreApplication::instance();
+    if (!app || QThread::currentThread() != app->thread())
+        return TextRole::Unknown; // Never inspect QWidget on a render thread.
+    return HoudiniChineseTextContext::widgetRole(
+        device ? dynamic_cast<QWidget *>(device) : nullptr);
+}
+
+QString displayTranslationForDevice(QPaintDevice *device, const QString &text) {
+    TextScope scope(textRoleForDevice(device));
     return displayTranslation(text);
 }
 
@@ -1013,9 +1006,12 @@ void hookedStyleDrawItemText(const QStyle *self, QPainter *painter,
                              const QPalette &palette, bool enabled,
                              const QString &text, QPalette::ColorRole role) {
     HC_OBSERVE(hookedStyleDrawItemText);
+    TextScope paintScope(textRoleForDevice(painter ? painter->device() : nullptr));
     QString translated;
     {
-        ScopedAllowHoudiniUiText allowUiText;
+        // QStyle is a shared paint sink, not proof that its caller is a label.
+        // Keep explicit widget/owner roles and the fallback for unknown owners.
+        ScopedAllowHoudiniUiText allowUiText(TextRole::Unknown);
         translated = displayTranslationForDevice(
             painter ? painter->device() : nullptr, text);
     }
@@ -1042,6 +1038,7 @@ void hookedQTextLayoutDraw(const QTextLayout *self, QPainter *painter,
                            const QList<QTextLayout::FormatRange> &selections,
                            const QRectF &clip) {
     HC_OBSERVE(hookedQTextLayoutDraw);
+    TextScope paintScope(textRoleForDevice(painter ? painter->device() : nullptr));
     if (!self || !painter || !g_qtextLayoutDraw)
         return;
     // Selection ranges use offsets in the source string. Translating a selected
@@ -1064,12 +1061,14 @@ void hookedQTextLayoutDraw(const QTextLayout *self, QPainter *painter,
 
 void hookedDrawPoint(QPainter *p, const QPoint &pt, const QString &text) {
     HC_OBSERVE(hookedDrawPoint);
+    TextScope paintScope(textRoleForDevice(p ? p->device() : nullptr));
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
     const QString display = t.isEmpty() ? text : t;
     g_drawPoint(p, pt, display);
 }
 void hookedDrawPointF(QPainter *p, const QPointF &pt, const QString &text) {
     HC_OBSERVE(hookedDrawPointF);
+    TextScope paintScope(textRoleForDevice(p ? p->device() : nullptr));
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
     const QString display = t.isEmpty() ? text : t;
     g_drawPointF(p, pt, display);
@@ -1077,6 +1076,7 @@ void hookedDrawPointF(QPainter *p, const QPointF &pt, const QString &text) {
 void hookedDrawPointF2(QPainter *p, const QPointF &pt, const QString &text,
                        int flags, int just) {
     HC_OBSERVE(hookedDrawPointF2);
+    TextScope paintScope(textRoleForDevice(p ? p->device() : nullptr));
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
     const QString display = t.isEmpty() ? text : t;
     g_drawPointF2(p, pt, display, flags, just);
@@ -1084,6 +1084,7 @@ void hookedDrawPointF2(QPainter *p, const QPointF &pt, const QString &text,
 void hookedDrawRect(QPainter *p, const QRect &r, int flags, const QString &text,
                     QRect *br) {
     HC_OBSERVE(hookedDrawRect);
+    TextScope paintScope(textRoleForDevice(p ? p->device() : nullptr));
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
     const QString display = t.isEmpty() ? text : t;
     g_drawRect(p, r, flags, display, br);
@@ -1091,6 +1092,7 @@ void hookedDrawRect(QPainter *p, const QRect &r, int flags, const QString &text,
 void hookedDrawRectFOption(QPainter *p, const QRectF &r, const QString &text,
                            const QTextOption &opt) {
     HC_OBSERVE(hookedDrawRectFOption);
+    TextScope paintScope(textRoleForDevice(p ? p->device() : nullptr));
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
     const QString display = t.isEmpty() ? text : t;
     g_drawRectFOption(p, r, display, opt);
@@ -1098,12 +1100,14 @@ void hookedDrawRectFOption(QPainter *p, const QRectF &r, const QString &text,
 void hookedDrawRectFAlign(QPainter *p, const QRectF &r, int flags,
                           const QString &text, QRectF *br) {
     HC_OBSERVE(hookedDrawRectFAlign);
+    TextScope paintScope(textRoleForDevice(p ? p->device() : nullptr));
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
     const QString display = t.isEmpty() ? text : t;
     g_drawRectFAlign(p, r, flags, display, br);
 }
 void hookedDrawXY(QPainter *p, int x, int y, const QString &text) {
     HC_OBSERVE(hookedDrawXY);
+    TextScope paintScope(textRoleForDevice(p ? p->device() : nullptr));
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
     const QString display = t.isEmpty() ? text : t;
     g_drawXY(p, x, y, display);
@@ -1111,6 +1115,7 @@ void hookedDrawXY(QPainter *p, int x, int y, const QString &text) {
 void hookedDrawXYWH(QPainter *p, int x, int y, int w, int h, int flags,
                     const QString &text, QRect *br) {
     HC_OBSERVE(hookedDrawXYWH);
+    TextScope paintScope(textRoleForDevice(p ? p->device() : nullptr));
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
     const QString display = t.isEmpty() ? text : t;
     g_drawXYWH(p, x, y, w, h, flags, display, br);
@@ -1133,6 +1138,7 @@ void hookedGraphicsSimpleTextPaint(QGraphicsSimpleTextItem *self,
                                    const QStyleOptionGraphicsItem *option,
                                    QWidget *widget) {
     HC_OBSERVE(hookedGraphicsSimpleTextPaint);
+    TextScope textScope(TextRole::DisplayLabel);
     if (!self || !painter || !g_graphicsSimpleTextPaint) {
         if (g_graphicsSimpleTextPaint)
             g_graphicsSimpleTextPaint(self, painter, option, widget);
@@ -1160,6 +1166,8 @@ void hookedGraphicsTextPaint(QGraphicsTextItem *self, QPainter *painter,
                              const QStyleOptionGraphicsItem *option,
                              QWidget *widget) {
     HC_OBSERVE(hookedGraphicsTextPaint);
+    TextScope textScope(self && self->textInteractionFlags().testFlag(Qt::TextEditable)
+        ? TextRole::UserValue : TextRole::DisplayLabel);
     if (!self || !painter || !g_graphicsTextPaint) {
         if (g_graphicsTextPaint)
             g_graphicsTextPaint(self, painter, option, widget);
@@ -1196,6 +1204,7 @@ DrawStaticTextPF g_drawStaticTextPF = nullptr;
 void hookedDrawStaticText(QPainter *p, const QPointF &pos,
                           const QStaticText &st) {
     HC_OBSERVE(hookedDrawStaticText);
+    TextScope paintScope(textRoleForDevice(p ? p->device() : nullptr));
     if (!p || !g_drawStaticTextPF) {
         if (g_drawStaticTextPF)
             g_drawStaticTextPF(p, pos, st);
@@ -1220,6 +1229,21 @@ void hookedDrawStaticText(QPainter *p, const QPointF &pos,
 // IAT hook：替换所有已加载模块导入表里指向 drawText 的槽
 // ---------------------------------------------------------------------------
 size_t g_hookSlotCount = 0;
+
+// Opt-in experiment: keep the release IAT path unless explicitly requested
+// at process startup. Install before publishing any IAT replacements, so a
+// failed Detours transaction cannot leave an active handler with a null original.
+bool experimentalQtInlineEnabled() {
+    static const bool enabled = [] {
+        wchar_t value[4]{};
+        return GetEnvironmentVariableW(L"HOUDINI_CHINESE_EXPERIMENT_QT_INLINE",
+                                       value, 4) == 1 && value[0] == L'1';
+    }();
+    return enabled;
+}
+
+template <typename Function>
+bool tryExperimentalQtInline(Function &original, Function replacement);
 
 std::vector<HMODULE> loadedModules() {
     std::vector<HMODULE> modules(256);
@@ -1273,6 +1297,10 @@ bool installHooks() {
             hookLog("installHooks: SYMBOL NOT FOUND: %s", sym);
             return;
         }
+        if (tryExperimentalQtInline(original, replacement)) {
+            installed = true;
+            return;
+        }
         void *orig = reinterpret_cast<void *>(original);
         void *hookFn = reinterpret_cast<void *>(replacement);
         bool ok = false;
@@ -1322,6 +1350,8 @@ bool installQTextLayoutDrawHook() {
                "UFormatRange@QTextLayout@@@@AEBVQRectF@@@Z"));
     if (!g_qtextLayoutDraw)
         return false;
+    if (tryExperimentalQtInline(g_qtextLayoutDraw, &hookedQTextLayoutDraw))
+        return true;
     for (HMODULE mod : loadedModules()) {
         if (mod == g_moduleHandle)
             continue;
@@ -1588,6 +1618,19 @@ bool resolveAndAttachInlineHook(HMODULE module, const char *symbol,
         return false;
     original = reinterpret_cast<Function>(GetProcAddress(module, symbol));
     return attachInlineHook(original, replacement);
+}
+
+template <typename Function>
+bool tryExperimentalQtInline(Function &original, Function replacement) {
+    if (!experimentalQtInlineEnabled() || !original)
+        return false;
+    const Function target = original;
+    const bool installed = attachInlineHook(original, replacement);
+    if (!installed)
+        original = target; // Existing import fallback must remain callable.
+    hookLog("QtInlineExperiment: target=%p installed=%d",
+            reinterpret_cast<void *>(target), installed ? 1 : 0);
+    return installed;
 }
 
 struct NativeDispatchImport final {
@@ -2684,16 +2727,42 @@ using QQuickTextUpdatePaintNodeFn = void *(__fastcall *)(void *, void *,
                                                          void *);
 QQuickTextUpdateLayoutFn g_quickTextUpdateLayout = nullptr;
 QQuickTextUpdatePaintNodeFn g_quickTextUpdatePaintNode = nullptr;
+QQuickTextUpdatePaintNodeFn g_quickComboInputUpdatePaintNode = nullptr;
 thread_local int g_quickDisplayTextScopeDepth = 0;
+thread_local int g_quickComboDisplayPaintDepth = 0;
+
+bool isNonEditableQuickComboDisplay(const QQuickItem *input) {
+    return HoudiniChineseTextContext::nonEditableComboDisplay(input);
+}
+
+void *__fastcall hookedQQuickComboInputUpdatePaintNode(void *self, void *oldNode,
+                                                       void *updateData) {
+    HC_OBSERVE(hookedQQuickComboInputUpdatePaintNode);
+    if (!g_quickComboInputUpdatePaintNode)
+        return nullptr;
+    const bool display = experimentalQtInlineEnabled() && displayWorkRequested() &&
+        isNonEditableQuickComboDisplay(static_cast<QQuickItem *>(self));
+    TextScope textScope(display ? TextRole::DisplayLabel : TextRole::UserValue);
+    struct Scope {
+        bool active;
+        explicit Scope(bool value) : active(value) {
+            if (active) ++g_quickComboDisplayPaintDepth;
+        }
+        ~Scope() { if (active) --g_quickComboDisplayPaintDepth; }
+    } scope(display);
+    return g_quickComboInputUpdatePaintNode(self, oldNode, updateData);
+}
 
 class ScopedQuickDisplayText final {
   public:
     ScopedQuickDisplayText() { ++g_quickDisplayTextScopeDepth; }
     ~ScopedQuickDisplayText() { --g_quickDisplayTextScopeDepth; }
+  private:
+    TextScope textScope_{TextRole::DisplayLabel};
 };
 
 bool isQuickDisplayTextCall() noexcept {
-    return g_quickDisplayTextScopeDepth > 0;
+    return g_quickDisplayTextScopeDepth > 0 || g_quickComboDisplayPaintDepth > 0;
 }
 
 void __fastcall hookedQQuickTextUpdateLayout(void *self) {
@@ -2728,7 +2797,15 @@ bool installQtQuickTextOwnerHooks() {
         "?updatePaintNode@QQuickText@@MEAAPEAVQSGNode@@PEAV2@"
         "PEAUUpdatePaintNodeData@QQuickItem@@@Z",
         g_quickTextUpdatePaintNode, hookedQQuickTextUpdatePaintNode);
-    return layoutInstalled && paintInstalled;
+    bool comboInstalled = true;
+    if (experimentalQtInlineEnabled()) {
+        comboInstalled = resolveAndAttachInlineHook(
+            quick,
+            "?updatePaintNode@QQuickTextInput@@MEAAPEAVQSGNode@@PEAV2@"
+            "PEAUUpdatePaintNodeData@QQuickItem@@@Z",
+            g_quickComboInputUpdatePaintNode, hookedQQuickComboInputUpdatePaintNode);
+    }
+    return layoutInstalled && paintInstalled && comboInstalled;
 }
 
 QString displayQuickSceneGraphTranslation(const QString &text) {
@@ -2766,8 +2843,12 @@ void __fastcall hookedQSGInlineAddTextLayout(void *node, QPointF position,
     const bool wholeLayout =
         layout && lineStart == 0 &&
         (lineCount == -1 || lineCount == layout->lineCount());
+    // TextInput passes cursor-position-based selection arguments even when
+    // nothing is selected. The combo owner scope already checks selectedText
+    // and preeditText; normalize only our temporary translated draw below.
+    const bool comboDisplay = g_quickComboDisplayPaintDepth > 0;
     const bool selected = selectionStart != -1 || selectionCount != -1;
-    if (layout && wholeLayout && !selected &&
+    if (layout && wholeLayout && (!selected || comboDisplay) &&
         HoudiniChineseTextLayout::canTranslate(layout)) {
         const QString translated =
             displayQuickSceneGraphTranslation(layout->text());
@@ -2775,8 +2856,8 @@ void __fastcall hookedQSGInlineAddTextLayout(void *node, QPointF position,
             auto display = HoudiniChineseTextLayout::makeDisplayLayout(layout, translated);
             if (display) {
                 g_qsgInlineAddTextLayout(
-                    node, position, display.get(), selectionStart,
-                    selectionCount, lineStart,
+                    node, position, display.get(), comboDisplay ? -1 : selectionStart,
+                    comboDisplay ? -1 : selectionCount, lineStart,
                     lineCount == -1 ? -1 : display->lineCount());
                 return;
             }
@@ -2877,7 +2958,10 @@ QTextDocumentSetTextFn g_qtextDocumentSetHtml = nullptr;
 QTextDocumentSetTextFn g_qtextDocumentSetPlainText = nullptr;
 bool g_quickLayoutInputHooksInstalled = false;
 
-bool isQuickTextUpdateLayoutCall() { return isQuickDisplayTextCall(); }
+bool isQuickTextUpdateLayoutCall() {
+    // Combo TextInput owns editing state: never replace its stored layout text.
+    return g_quickDisplayTextScopeDepth > 0;
+}
 
 QString translateQuickRichText(const QString &source) {
     return HoudiniChineseRichText::translateTextNodes(
@@ -3054,7 +3138,7 @@ bool translatedNativeTextRange(void *self, const char *begin, const char *end,
     if (!self)
         return false;
     const bool allowUiText =
-        g_allowHoudiniUiText || shouldAllowNativeLookText(self);
+        HoudiniChineseTextContext::current.allowNativeText || shouldAllowNativeLookText(self);
     if (!allowUiText) {
         HoudiniChineseHooks::noteTranslationOutcome(HoudiniChineseHooks::TranslationOutcome::Protected);
         return false;
@@ -3341,15 +3425,16 @@ HC_DECLARE_NATIVE_TEXT_RENDER_HOOK(Overlap)
 // Keep the stable baseline's complete UI_Text paint/render coverage. Exact
 // UI_Text objects are also used as display labels by libSI, libDM, libDTUI,
 // libFUSE, libFUI and libIMGUI; filtering the exact type here silently drops
-// those clients. Editable values remain protected by isFocusedEditValue(),
-// while display-only owner scopes (notably SI_Tree) also cover measurement.
+// those clients. Keep unknown ownership here: device roles protect actual
+// editors, explicit owner scopes identify labels, and only unresolved native
+// calls use the legacy focused-value fallback.
 UILookRenderFn g_uiTextRender = nullptr;
 void hookedUITextRender(void *self, void *render, int x, int y, int width,
                         int height, void *data) {
     HC_OBSERVE(hookedUITextRender);
     if (!g_uiTextRender)
         return;
-    ScopedAllowHoudiniUiText guard;
+    ScopedAllowHoudiniUiText guard(TextRole::Unknown);
     g_uiTextRender(self, render, x, y, width, height, data);
 }
 
@@ -3361,7 +3446,8 @@ void paintTranslatedUIText(void *self, QStylePainter *painter,
             originalPaint(self, painter, rect, data);
         return;
     }
-    ScopedAllowHoudiniUiText guard;
+    TextScope paintScope(textRoleForDevice(painter ? painter->device() : nullptr));
+    ScopedAllowHoudiniUiText guard(TextRole::Unknown);
     originalPaint(self, painter, rect, data);
 }
 
@@ -3528,6 +3614,8 @@ void installStaticTextHooks() {
             "?drawStaticText@QPainter@@QEAAXAEBVQPointF@@AEBVQStaticText@@@Z"));
     }
     if (!g_drawStaticTextPF)
+        return;
+    if (tryExperimentalQtInline(g_drawStaticTextPF, &hookedDrawStaticText))
         return;
     for (HMODULE mod : loadedModules()) {
         if (mod != g_moduleHandle)
@@ -3904,6 +3992,10 @@ void installFontMeasurementHooks() {
 
     g_fontHooksInstalled = fontSymbolsAreValid();
     if (g_fontHooksInstalled) {
+        // Intercept before elision loses the dictionary key (e.g. material
+        // icon labels). The original model/node string is never assigned to.
+        tryExperimentalQtInline(g_fmElide, &hookedFontElide);
+        tryExperimentalQtInline(g_fmfElide, &hookedFontFElide);
         patchFontModules();
         hookLog("FONT HOOKS INSTALLED: measure ready(slots=%zu)",
                 g_fontHookSlotCount);
@@ -4208,8 +4300,7 @@ class RefreshEventFilter final : public QObject {
                 // 任意 QWidget 获得焦点都记录为“正在编辑/操作的控件”；只有
                 // 画笔设备正是这个控件时才跳过（它绘制的就是自己的输入内容），
                 // 其它控件/标签的画笔设备不是它，照常翻译。
-                if (isEditableInputWidget(widget) ||
-                    widget->testAttribute(Qt::WA_InputMethodEnabled)) {
+                if (isProtectedTextWidget(widget)) {
                     g_editorFocus.set(widget);
                 }
             }
@@ -4526,17 +4617,8 @@ void captureNativeSITreeHierarchies() {
         result.truncated ? 1 : 0);
 }
 
-bool isQuickEditableInputObject(const QObject *object) {
-    for (const QMetaObject *meta = object ? object->metaObject() : nullptr;
-         meta; meta = meta->superClass()) {
-        const QByteArrayView name(meta->className());
-        if (name.contains("QQuickTextInput") ||
-            name.contains("QQuickTextEdit") || name.contains("TextField") ||
-            name.contains("TextArea")) {
-            return true;
-        }
-    }
-    return false;
+bool isProtectedQuickTextObject(const QObject *object) {
+    return HoudiniChineseTextContext::quickRole(object) == TextRole::UserValue;
 }
 
 void captureTextVariant(const QVariant &value, int depth,
@@ -4607,9 +4689,8 @@ void captureCommonObjectText(QObject *object, qsizetype &remaining) {
         "subTitle",        "message",
     };
     const auto *widget = qobject_cast<const QWidget *>(object);
-    if (!isQuickEditableInputObject(object) &&
-        !(widget && (isEditableInputWidget(widget) ||
-                     widget->testAttribute(Qt::WA_InputMethodEnabled)))) {
+    if (!isProtectedQuickTextObject(object) &&
+        !(widget && (isProtectedTextWidget(widget)))) {
         captureTextVariant(object->property("text"), 0, remaining);
         captureTextVariant(object->property("displayText"), 0, remaining);
     }
@@ -4945,7 +5026,7 @@ void collectExpandedTreeIndexes(QTreeView *view, QAbstractItemModel *model,
 
 void renderWidgetForCapture(QWidget *widget) {
     if (!widget || widget->width() <= 0 || widget->height() <= 0 ||
-        isEditableInputWidget(widget)) {
+        isProtectedTextWidget(widget)) {
         return;
     }
     widget->ensurePolished();
@@ -5381,8 +5462,7 @@ void installRefreshFilter() {
     }
     QWidget *focusWidget = QApplication::focusWidget();
     if (focusWidget &&
-        (isEditableInputWidget(focusWidget) ||
-         focusWidget->testAttribute(Qt::WA_InputMethodEnabled))) {
+        (isProtectedTextWidget(focusWidget))) {
         g_editorFocus.set(focusWidget);
     }
     rememberQtWindow(QGuiApplication::focusWindow());
@@ -5677,6 +5757,8 @@ HoudiniChineseRequestHookReport(const wchar_t *path) noexcept {
                 auto report = HoudiniChineseHooks::hookReport(g_hookRegistry);
                 report["build_houdini"] = SYS_VERSION_FULL;
                 report["build_qt"] = QT_VERSION_STR;
+                report["experimental_qt_inline"] = experimentalQtInlineEnabled();
+                report["input_protection_policy"] = "owner-first-v1";
                 report["build_hdk_api"] = static_cast<qint64>(HDK_API_VERSION);
                 report["runtime_hdk_api"] = static_cast<qint64>(UTgetHDKAPIVersion());
                 report["dictionary_ready"] = g_dictionaryReady.load(std::memory_order_acquire);

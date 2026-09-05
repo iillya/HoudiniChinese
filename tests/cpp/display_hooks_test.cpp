@@ -1,9 +1,12 @@
 // Exercise the actual display adapters with callable originals, without
-// installing any hooks or starting a Houdini UI. DllMain is not an EXE entry.
+// starting a Houdini UI. Opt-in mode also tests real Qt entry detours.
 #include "../../source/hook.cpp"
 #include <QtGui/QImage>
+#include <QtQml/QQmlComponent>
+#include <QtQml/QQmlEngine>
 #include <cassert>
 #include <iostream>
+#include <thread>
 
 namespace {
 QString measured;
@@ -24,11 +27,170 @@ void nativeLayoutDraw(const QTextLayout *layout, QPainter *, const QPointF &,
     drawn = layout->text();
 }
 bool editableDrawn = false;
+QString comboPainted;
+int comboSelectionStart = -2;
+bool comboLayoutPreserved = false;
+void comboSceneDraw(void *, QPointF, QTextLayout *layout, int selectionStart,
+                    int, int, int) {
+    comboPainted = layout->text();
+    comboSelectionStart = selectionStart;
+}
+void *comboInputPaint(void *self, void *, void *) {
+    auto *input = static_cast<QQuickItem *>(self);
+    const QString text = input->property("text").toString();
+    QTextLayout layout(text, QApplication::font());
+    layout.beginLayout();
+    layout.createLine().setLineWidth(600);
+    layout.endLayout();
+    assert(!isQuickTextUpdateLayoutCall());
+    hookedQSGInlineAddTextLayout(nullptr, {}, &layout, 7, 6, 0, -1);
+    comboLayoutPreserved = layout.text() == text;
+    return nullptr;
+}
+
+void exerciseQuickComboDisplay() {
+    QQmlEngine engine;
+    QQmlComponent component(&engine);
+    component.setData(R"(
+        import QtQuick
+        import QtQuick.Templates as T
+        T.ComboBox {
+            id: box
+            model: ["Oblique", "Wireframe Over Ghost Surfaces"]
+            delegate: T.ItemDelegate { text: modelData }
+            currentIndex: 0
+            contentItem: T.TextField {
+                text: box.editable ? box.editText : box.displayText
+                enabled: box.editable
+                readOnly: box.down
+            }
+        }
+    )", QUrl());
+    std::unique_ptr<QObject> object(component.create());
+    if (!object) std::cerr << component.errorString().toStdString();
+    assert(object);
+    auto *combo = qobject_cast<QQuickItem *>(object.get());
+    auto *input = combo->property("contentItem").value<QQuickItem *>();
+    assert(input && isNonEditableQuickComboDisplay(input));
+    g_quickComboInputUpdatePaintNode = &comboInputPaint;
+    g_qsgInlineAddTextLayout = &comboSceneDraw;
+    for (int index : {0, 1}) {
+        combo->setProperty("currentIndex", index);
+        const QString source = combo->property("currentText").toString();
+        g_enabled.store(true);
+        hookedQQuickComboInputUpdatePaintNode(input, nullptr, nullptr);
+        assert(comboPainted == (index == 0 ? QStringLiteral("倾斜") :
+                             QStringLiteral("在虚影表面上叠加线框")));
+        assert(comboSelectionStart == -1 && comboLayoutPreserved);
+        assert(input->property("text").toString() == source);
+        assert(combo->property("currentText").toString() == source);
+        g_enabled.store(false);
+        hookedQQuickComboInputUpdatePaintNode(input, nullptr, nullptr);
+        assert(comboPainted == source && comboLayoutPreserved);
+    }
+    combo->setProperty("editable", true);
+    assert(!isNonEditableQuickComboDisplay(input));
+    // Even a disabled editable combo still represents user input.
+    combo->setEnabled(false);
+    assert(!isNonEditableQuickComboDisplay(input));
+    g_enabled.store(true);
+    hookedQQuickComboInputUpdatePaintNode(input, nullptr, nullptr);
+    assert(comboPainted == input->property("text").toString());
+    assert(comboLayoutPreserved && g_quickComboDisplayPaintDepth == 0);
+    g_quickComboInputUpdatePaintNode = nullptr;
+    g_qsgInlineAddTextLayout = nullptr;
+    g_enabled.store(false);
+    std::cout << "QML combo display: current values translated, editable controls protected, source layout unchanged\n";
+}
 void nativeEditableDraw(QGraphicsTextItem *item, QPainter *,
                         const QStyleOptionGraphicsItem *, QWidget *) {
     editableDrawn = true;
     assert(g_inDisplayTranslation);
     assert(displayTranslation(item->toPlainText()).isEmpty());
+}
+
+void exerciseInlineExperiment() {
+    if (!experimentalQtInlineEnabled())
+        return;
+    using namespace HoudiniChineseHooks;
+    refreshHookTargets();
+    g_hookRegistry.enableObservation(true);
+    g_qtextLayoutDraw = nullptr; // Earlier tests used a callable test double.
+    installFontMeasurementHooks();
+    assert(installHooks());
+    assert(installQTextLayoutDrawHook());
+    installStaticTextHooks();
+    for (HookId id : {HookId::hookedDrawRect, HookId::hookedQTextLayoutDraw,
+                      HookId::hookedDrawStaticText, HookId::hookedFontElide})
+        assert(g_hookRegistry.record(id).inlinePatched);
+
+    const std::pair<const char *, const char *> samples[] = {
+        {"Oblique", "倾斜"},
+        {"Wireframe Over Ghost Surfaces", "在虚影表面上叠加线框"},
+        {"cloth", "布料"}, {"redvelvet", "红色天鹅绒"},
+        {"softbeigeleather", "柔软米色皮革"},
+    };
+    for (const auto &sample : samples) {
+        const auto hash = dictionaryHashBytes(sample.first);
+        g_dictionaryIndex.emplace(hash, g_dictionaryEntries.size());
+        g_dictionaryEntries.push_back({hash, sample.first, sample.second});
+    }
+    HMODULE gui = GetModuleHandleW(L"Qt6Gui.dll");
+    // Raw export invocation bypasses all patched import slots. Pixel equality
+    // proves this path translates; counters alone would not prove the result.
+    const auto draw = reinterpret_cast<DrawRect>(GetProcAddress(gui,
+        "?drawText@QPainter@@QEAAXAEBVQRect@@HAEBVQString@@PEAV2@@Z"));
+    assert(draw);
+    const auto render = [&](const QString &text, bool enabled, bool layoutPath) {
+        g_enabled.store(enabled);
+        QImage image(600, 60, QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        painter.setPen(Qt::black);
+        if (layoutPath) {
+            QTextLayout layout(text, painter.font(), &image);
+            layout.beginLayout();
+            layout.createLine().setLineWidth(580);
+            layout.endLayout();
+            layout.draw(&painter, QPointF(4, 4));
+            assert(layout.text() == text);
+        } else {
+            draw(&painter, QRect(4, 4, 580, 50), Qt::AlignLeft, text, nullptr);
+        }
+        painter.end();
+        return image;
+    };
+    const QFontMetrics metrics(QApplication::font());
+    QLineEdit editor;
+    editor.setText(QStringLiteral("Oblique"));
+    editor.resize(300, 40);
+    const auto renderEditor = [&](bool enabled) {
+        g_enabled.store(enabled);
+        QImage image(editor.size(), QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::white);
+        editor.render(&image);
+        return image;
+    };
+    const QImage originalEditor = renderEditor(false);
+    assert(renderEditor(true) == originalEditor);
+    assert(editor.text() == QStringLiteral("Oblique"));
+    for (const auto &sample : samples) {
+        const QString source = QString::fromUtf8(sample.first);
+        const QString translated = QString::fromUtf8(sample.second);
+        for (bool layoutPath : {false, true}) {
+            const QImage expected = render(translated, false, layoutPath);
+            assert(render(source, true, layoutPath) == expected);
+            assert(render(source, false, layoutPath) != expected);
+        }
+        g_enabled.store(false);
+        const QString expected = metrics.elidedText(translated, Qt::ElideRight, 64);
+        g_enabled.store(true);
+        assert(metrics.elidedText(source, Qt::ElideRight, 64) == expected);
+        assert(source == QString::fromUtf8(sample.first));
+    }
+    g_enabled.store(false);
+    std::cout << "Qt inline experiment: raw exports, layout pixels, elision, toggle and source preservation passed\n";
+    exerciseQuickComboDisplay();
 }
 }
 
@@ -85,6 +247,47 @@ int main(int argc, char **argv) {
     assert(editableDrawn && editable.toPlainText() == english);
     assert(!g_inDisplayTranslation && displayTranslation(english) == chinese);
 
+    // Owner evidence wins over coincidentally equal text elsewhere on screen.
+    g_editorFocus.set(&editor);
+    QLabel label(english);
+    label.setAttribute(Qt::WA_InputMethodEnabled, true);
+    assert(displayTranslationForDevice(&label, english) == chinese);
+    assert(displayQuickLabelTranslation(english) == chinese);
+    assert(displayTranslationForDevice(&editor, english).isEmpty());
+    assert(isFocusedEditValue(english)); // Unknown native fallback still exists.
+    QComboBox combo;
+    combo.addItem(english);
+    assert(displayTranslationForDevice(&combo, english) == chinese);
+    combo.setEditable(true);
+    combo.setEnabled(false);
+    assert(displayTranslationForDevice(&combo, english).isEmpty());
+    editor.setReadOnly(true);
+    editor.setEnabled(false);
+    assert(displayTranslationForDevice(&editor, english).isEmpty());
+    QTextEdit document;
+    document.setReadOnly(true);
+    assert(isProtectedTextWidget(document.viewport()));
+    QTextBrowser help;
+    assert(displayTranslationForDevice(help.viewport(), english) == chinese);
+    // A rendering thread must not veto a known QML label merely because an
+    // unrelated QWidget editor has focus on the GUI thread.
+    std::thread renderThread([&] {
+        assert(displayQuickLabelTranslation(english) == chinese);
+        TextScope input(TextRole::UserValue);
+        assert(displayQuickLabelTranslation(english).isEmpty());
+    });
+    renderThread.join();
+    {
+        TextScope input(TextRole::UserValue);
+        ScopedAllowHoudiniUiText nativeLabel;
+        assert(displayQuickLabelTranslation(english).isEmpty());
+        assert(displayTranslationForDevice(&label, english).isEmpty());
+    }
+    assert(HoudiniChineseTextContext::current.role == TextRole::Unknown);
+    assert(displayTranslationForDevice(&label, english) == chinese);
+    g_editorFocus.set(nullptr);
+    std::cout << "owner policy: same-text labels, rendering thread, nested protection and read-only values passed\n";
+
     g_enabled.store(false);
     // Disabled mode must return before inspecting or converting native bytes.
     const auto *unreadable = reinterpret_cast<const char *>(std::uintptr_t{1});
@@ -93,4 +296,5 @@ int main(int argc, char **argv) {
     NativeTranslatedTextRange range;
     assert(!translatedUtf8TextRange(unreadable, nullptr, true, range));
     std::cout << "display_hooks_test: passed (no hook installation)\n";
+    exerciseInlineExperiment();
 }

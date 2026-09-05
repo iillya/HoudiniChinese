@@ -4,6 +4,12 @@
   "language": "zh-CN",
   "description": "Houdini Chinese dictionary after automatic non-UI cleanup",
   "translations": {
+    "Wireframe Over Ghost Surfaces": "在虚影表面上叠加线框",
+    "Wireframe Bounding Boxes": "线框包围盒",
+    "Ghost Hidden Lines": "以虚影显示隐藏线",
+    "cloth": "布料",
+    "redvelvet": "红色天鹅绒",
+    "softbeigeleather": "柔软米色皮革",
     "File": "文件",
     "Edit": "编辑",
     "View": "视图",

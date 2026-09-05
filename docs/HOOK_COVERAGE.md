@@ -8,9 +8,9 @@
 
 界面验收由用户手动操作。不得代为控制用户的鼠标、键盘或窗口。
 
-## 79 个入口的清单职责
+## 入口清单职责
 
-`source/hooks/hook_registry.h` 是当前实际 replacement handler 的静态清单，包含 65 个普通函数和由两个原生宏生成的 14 个函数。每个重载各占一项，普通 `GetProcAddress` 访问器不算 Hook。
+`source/hooks/hook_registry.h` 是当前实际 replacement handler 的静态清单，包含 66 个普通函数和由两个原生宏生成的 14 个函数，共 80 项（其中一项是新增的可选下拉框实验入口）。每个重载各占一项，普通 `GetProcAddress` 访问器不算 Hook。
 
 每项记录实际 handler 标识、目标 DLL、完整导出符号、功能范围、角色、声明的安装策略和回归场景。`HookId` 与 `kHookSpecs` 使用相同顺序；新增或删除 handler 必须同步更新清单和对应场景。
 
@@ -28,6 +28,51 @@
 
 ## 安装策略与实际覆盖
 
+### Qt 函数入口实验（2026-09-05）
+
+第二轮：用户确认材质图标名称成功，首选项下拉框当前值仍为英文。
+检查安装目录中的 `qt/qml/houdini/prefs/MenuPref.qml` 和
+`qt/qml/houdini/pluto/ComboBox.qml`，确认后者以 `T.TextField` 显示当前值：
+`enabled: root.editable`，`readOnly: root.down`。因此不能只按 readOnly
+判断，也不能将所有禁用输入框视为标签。
+
+新增 `QQuickTextInput::updatePaintNode` 所有者范围（清单由 79 增至 80 项），
+仅在实验开关开启、所属 QQuickComboBox 不可编辑、输入控件禁用、
+确为该 ComboBox 的 contentItem、没有选区及输入法预编辑内容时放行。
+使用已有 QSG 临时布局翻译路径；不调用输入控件 setText，不改它的原始布局、模型或偏好值。
+输入框无选区时仍会传递基于光标位置的 selection 参数，仅在上述已验证范围的
+临时译文绘制中将其规范化；原始布局和转发路径保持原参数。
+
+已用实际 Qt Quick Templates ComboBox/TextField 对象测试两条当前值、切换索引、
+中英开关及可编辑/禁用可编辑控件保护。测试通过；Houdini 真实界面仍待第二轮确认。
+第一轮确认有效的材质词条和本页缺失的三个线框词条已补入源码正式词典。
+第二轮测试包为 `dist/HoudiniChinese-Houdini-22.0.368-qt-inline-combo-experiment.zip`，
+构建目录 `build/out-qt-inline-combo`，运行报告 `build/qt-combo-runtime`。
+
+第一轮保留原有 79 项清单，通过启动环境变量
+`HOUDINI_CHINESE_EXPERIMENT_QT_INLINE=1` 为其中 12 项增加入口挂接：
+8 个 QPainter::drawText 重载、QTextLayout::draw、QPainter::drawStaticText，
+以及 QFontMetrics/QFontMetricsF::elidedText。未设置时继续原有 IAT 方式。
+清单中的 `inline+iat` 表示允许实验入口及原有回退，不表示两种方式同时安装。
+入口挂接必须发生在发布对应 IAT 替换之前；安装失败恢复原始函数指针后走原有路径。
+成功时原始指针为 Detours 跳板，迟加载 DLL 通过原函数入口同样受到拦截。
+
+回归针对“首选项下拉框当前值”和“材质图标名称”。补充词条仅放进独立实验包的
+词典，未改正式词典和用户新增的采集词典。测试包为
+`dist/HoudiniChinese-Houdini-22.0.368-qt-inline-experiment.zip`；
+构建目录为 `build/out-qt-inline-experiment`，运行报告在 `build/qt-inline-runtime`。
+报告的 `experimental_qt_inline` 表示实验开关实际状态。
+
+验证记录：
+
+- 27 项 Python 测试通过，现有显示适配测试在开关关闭时通过。
+- 开关开启时，直接调用 Qt 导出函数（绕过导入槽）的实际绘图与中文参考图像一致；
+  QTextLayout 绘图、材质名省略处理、中英开关和原字符串保留均通过。
+- QLineEdit 实际渲染在开关前后像素一致，内容仍为原文，防止放大覆盖范围后误翻译输入值。
+- Houdini 22.0.368 / Qt 6.8.3 的正常桌面实验进程中，12 项入口全部挂接成功，
+  词典就绪、安装器无异常。两个用户截图场景的最终显示仍待手动验收。
+- 临时 uiready 仅定时导出报告和读取材质路径，四分钟后关闭观察；不驱动输入、窗口或场景编辑。
+
 | 清单中的策略 | 能表达的范围 |
 | --- | --- |
 | `iat` | 替换对应 DLL 导入槽；不涵盖绕过导入槽的内部调用 |
@@ -41,6 +86,31 @@
 `HC_OBSERVE` 放在 handler 的第一条语句，用 handler 自己的 `HookId` 建立观察范围。普通函数和原生宏生成函数都需覆盖，提前返回也不能绕开入口计数。观察能力本身仍须通过集成及运行验证。
 
 ## 英文未翻译的分类
+
+### 输入保护：owner-first-v1
+
+`source/translation/text_context.h` 集中维护当前绘制的三类归属：
+`DisplayLabel`、`UserValue`、`Unknown`，Widgets、QML 显示及采集共用分类。
+
+| 证据 | 处理 |
+| --- | --- |
+| 明确的标签、按钮、不可编辑下拉框、列表显示、只读 QTextBrowser | 显示翻译；其他输入框的焦点和同名内容不能否决它 |
+| QLineEdit、数值编辑器、可编辑下拉框、一般 QTextEdit/QPlainTextEdit 及其 viewport | 保护用户值；禁用、失焦或只读不自动改成标签 |
+| QML TextInput/TextEdit | 用户值；只有验证 contentItem 归属、不可编辑状态、无选区/预编辑内容的下拉框显示字段例外 |
+| 缺乏控件归属的原生调用 | 保留原生 UI_Text 调用栈及焦点内容回退；不得宣称已消除这类路径全部误判 |
+
+保护作用域使用线程局部状态，覆盖本次向原绘制函数转发的全过程；嵌套的
+QStyle/QPainter/场景图适配器不能把 `UserValue` 放宽为 `DisplayLabel`。
+原生 UI_Text 基类和通用 QStyle 入口本身不是标签证据，保留 `Unknown`，
+让具体绘制设备或已知所有者提供归属。递归防护与用户值保护分别维护。
+渲染线程上已确认的 QML 标签不再因为 GUI 线程有编辑焦点而被整体屏蔽。
+不增加定时扫描或全局窗口遍历；关闭汉化及采集时，绘制设备分类直接返回。
+
+自动回归包括：输入值与标签同为 File、带输入法属性的 QLabel、QML 标签渲染线程、
+禁用/只读输入值、文本编辑器 viewport、只读帮助浏览器、嵌套作用域恢复，
+以及前两轮材质/下拉框实验。独立显示测试和 27 项 Python 测试通过。
+本轮包为 `dist/HoudiniChinese-Houdini-22.0.368-input-policy-experiment.zip`，
+运行报告在 `build/input-policy-runtime`；报告记录 `input_protection_policy`。
 
 | 现象或证据 | 应检查的问题 |
 | --- | --- |

@@ -85,6 +85,16 @@ def bound_entries(source):
             r'HC_ATTACH_NATIVE_TEXT_' + kind + r'\(\s*(\w+)\s*,\s*"([^"]+)"\s*\)', source
         ):
             put(f"hookedUI{name}{kind.title()}", symbol, "inline+vtable+iat")
+    # Opt-in entry-detour experiment augments these existing IAT bindings.
+    experimental = set(re.findall(
+        r'tryExperimentalQtInline\(\s*g_\w+\s*,\s*&?(hooked\w+)\s*\)', source))
+    if 'tryExperimentalQtInline(original, replacement)' in source:
+        experimental.update(handler for _, handler in re.findall(
+            r'hookOne\(\s*"([^"]+)"\s*,\s*\w+\s*,\s*&?(hooked\w+)\s*\)', source))
+    for handler in experimental:
+        symbol, strategy = result[handler]
+        assert strategy == 'iat', (handler, strategy)
+        result[handler] = (symbol, 'inline+iat')
     return result
 
 
