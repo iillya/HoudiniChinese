@@ -10,24 +10,14 @@ if (-not $OutputRoot) {
     $OutputRoot = Join-Path $projectRoot "build\compatibility"
 }
 
+$OutputRoot = [IO.Path]::GetFullPath($OutputRoot)
+
 $installs = Get-ChildItem -LiteralPath $InstallRoot -Directory -Filter "Houdini *" |
     Where-Object {
-        $versionText = $_.Name -replace "^Houdini ", ""
-        try {
-            $version = [version]$versionText
-            $supported =
-                ($version.Major -eq 20 -and $version.Minor -eq 5) -or
-                ($version.Major -eq 21 -and $version.Minor -eq 0) -or
-                ($version.Major -eq 22 -and $version.Minor -eq 0)
-        }
-        catch {
-            $supported = $false
-        }
-        $supported -and
         (Test-Path -LiteralPath (Join-Path $_.FullName "toolkit\include\SYS\SYS_Version.h")) -and
         (Test-Path -LiteralPath (Join-Path $_.FullName "bin\Qt6Core.dll"))
     } |
-    Sort-Object { [version]($_.Name -replace "^Houdini ", "") }
+    Sort-Object Name
 
 if (-not $installs) {
     throw "No Houdini Qt 6 HDK installations were found under $InstallRoot"
@@ -36,7 +26,6 @@ if (-not $installs) {
 $previousHfs = $env:HFS
 $previousQt = $env:QT6_BASELINE
 $previousOut = $env:HOUDINI_CHINESE_OUT
-$previousManagedOutput = $env:HOUDINI_CHINESE_MANAGED_OUTPUT
 $built = 0
 
 try {
@@ -58,7 +47,6 @@ try {
         $env:HFS = $install.FullName
         $env:QT6_BASELINE = $qtSdk.FullName
         $env:HOUDINI_CHINESE_OUT = Join-Path $OutputRoot $targetName
-        $env:HOUDINI_CHINESE_MANAGED_OUTPUT = "1"
         & (Join-Path $PSScriptRoot "build.bat")
         if ($LASTEXITCODE -ne 0) {
             throw "Build failed for $($install.Name) with exit code $LASTEXITCODE"
@@ -70,7 +58,6 @@ finally {
     $env:HFS = $previousHfs
     $env:QT6_BASELINE = $previousQt
     $env:HOUDINI_CHINESE_OUT = $previousOut
-    $env:HOUDINI_CHINESE_MANAGED_OUTPUT = $previousManagedOutput
 }
 
 if ($built -eq 0) {

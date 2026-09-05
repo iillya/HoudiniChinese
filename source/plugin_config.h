@@ -11,13 +11,10 @@ namespace HoudiniChineseConfig {
 
 constexpr int kVersion = 1;
 
-inline QKeySequence defaultToggleShortcut() {
-    return QKeySequence(Qt::Key_F3);
-}
+inline QKeySequence defaultToggleShortcut() { return QKeySequence(Qt::Key_F3); }
 
 struct Values final {
     QKeySequence toggleShortcut = defaultToggleShortcut();
-    bool captureEnabled = false;
 };
 
 inline bool isSupportedBaseKey(int key) noexcept {
@@ -26,7 +23,6 @@ inline bool isSupportedBaseKey(int key) noexcept {
         return true;
     }
     switch (key) {
-    case Qt::Key_Space:
     case Qt::Key_Tab:
     case Qt::Key_Return:
     case Qt::Key_Backspace:
@@ -53,29 +49,33 @@ inline bool isSupportedShortcut(const QKeySequence &shortcut) noexcept {
     const int key = combination.key();
     if (!isSupportedBaseKey(key))
         return false;
-    constexpr int allowedModifiers = Qt::ControlModifier |
-                                     Qt::ShiftModifier |
-                                     Qt::AltModifier;
+    constexpr int allowedModifiers =
+        Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier;
     const int modifiers = combination.keyboardModifiers().toInt();
     if ((modifiers & ~allowedModifiers) != 0)
         return false;
+    // Shift+~ is permanently reserved for the one-shot untranslated UI scan.
+    // Do not allow the language toggle to shadow that built-in action.
+    if (modifiers == Qt::ShiftModifier &&
+        (key == Qt::Key_QuoteLeft || key == Qt::Key_AsciiTilde)) {
+        return false;
+    }
     if (key >= Qt::Key_F1 && key <= Qt::Key_F12)
         return true;
     return modifiers != Qt::NoModifier;
 }
 
-inline bool shouldActivateShortcut(const QKeySequence &configured,
-                                   QKeyCombination pressed,
-                                   bool autoRepeat,
-                                   bool shortcutInputBlocked) noexcept {
-    return !autoRepeat && !shortcutInputBlocked && configured.count() == 1 &&
-           pressed == configured[0];
+inline bool isOneShotCaptureShortcut(QKeyCombination pressed) noexcept {
+    const int key = pressed.key();
+    return pressed.keyboardModifiers() == Qt::ShiftModifier &&
+           (key == Qt::Key_QuoteLeft || key == Qt::Key_AsciiTilde);
 }
 
 inline QString path(const QString &pluginDirectory) {
     return pluginDirectory.isEmpty()
-        ? QString()
-        : QDir(pluginDirectory).filePath(QStringLiteral("HoudiniChinese.ini"));
+               ? QString()
+               : QDir(pluginDirectory)
+                     .filePath(QStringLiteral("HoudiniChinese.ini"));
 }
 
 inline void setError(QString *error, const QString &message) {
@@ -83,29 +83,11 @@ inline void setError(QString *error, const QString &message) {
         *error = message;
 }
 
-inline bool parseBoolean(const QVariant &value, bool &result) {
-    const QString normalized = value.toString().trimmed().toLower();
-    if (normalized == QStringLiteral("true") ||
-        normalized == QStringLiteral("1") ||
-        normalized == QStringLiteral("on")) {
-        result = true;
-        return true;
-    }
-    if (normalized == QStringLiteral("false") ||
-        normalized == QStringLiteral("0") ||
-        normalized == QStringLiteral("off")) {
-        result = false;
-        return true;
-    }
-    return false;
-}
-
 inline bool write(const QString &configPath, const Values &values,
                   QString *error = nullptr) {
     if (error)
         error->clear();
-    if (configPath.isEmpty() ||
-        !isSupportedShortcut(values.toggleShortcut)) {
+    if (configPath.isEmpty() || !isSupportedShortcut(values.toggleShortcut)) {
         setError(error, QStringLiteral("无效的配置路径或快捷键。"));
         return false;
     }
@@ -123,8 +105,6 @@ inline bool write(const QString &configPath, const Values &values,
     settings.setValue(
         QStringLiteral("Hotkey/shortcut"),
         values.toggleShortcut.toString(QKeySequence::PortableText));
-    settings.setValue(QStringLiteral("Capture/enabled"),
-                      values.captureEnabled);
     settings.sync();
     if (settings.status() != QSettings::NoError) {
         setError(error, QStringLiteral("无法写入 HoudiniChinese.ini。"));
@@ -148,14 +128,16 @@ inline Values load(const QString &configPath, QString *error = nullptr) {
 
     QSettings settings(configPath, QSettings::IniFormat);
     settings.setFallbacksEnabled(false);
+    // QSettings parses lazily. Read a value before checking FormatError so a
+    // malformed file cannot silently contribute a partially parsed shortcut.
+    bool versionOk = false;
+    const int version =
+        settings.value(QStringLiteral("Plugin/version"), -1).toInt(&versionOk);
     if (settings.status() != QSettings::NoError) {
         setError(error, QStringLiteral("配置文件无法读取，使用默认设置。"));
         return result;
     }
 
-    bool versionOk = false;
-    const int version = settings.value(
-        QStringLiteral("Plugin/version"), -1).toInt(&versionOk);
     if (!versionOk || version != kVersion) {
         setError(error, QStringLiteral("配置版本无效，使用默认设置。"));
         return result;
@@ -170,13 +152,6 @@ inline Values load(const QString &configPath, QString *error = nullptr) {
         setError(error, QStringLiteral("快捷键配置无效，使用 F3。"));
     }
 
-    bool capture = false;
-    if (parseBoolean(settings.value(
-            QStringLiteral("Capture/enabled"), false), capture)) {
-        result.captureEnabled = capture;
-    } else {
-        setError(error, QStringLiteral("采集配置无效，保持关闭。"));
-    }
     return result;
 }
 
@@ -188,7 +163,9 @@ inline bool saveToggleShortcut(const QString &configPath,
             *error = QStringLiteral("无效的快捷键。");
         return false;
     }
-    Values values = load(configPath, error);
+    // This schema has one configurable value and write() replaces it in full.
+    // Loading first would create a missing INI only to immediately rewrite it.
+    Values values;
     values.toggleShortcut = shortcut;
     return write(configPath, values, error);
 }

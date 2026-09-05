@@ -16,9 +16,8 @@
 // Plug-in-owned UI. Keyboard capture is scoped to the large capture button;
 // it never installs an application-wide event filter or changes Houdini data.
 class HoudiniChineseHotkeyDialog final : public QDialog {
-public:
-    HoudiniChineseHotkeyDialog(QWidget *parent,
-                               QKeySequence &currentShortcut,
+  public:
+    HoudiniChineseHotkeyDialog(QWidget *parent, QKeySequence &currentShortcut,
                                const QString &configPath)
         : QDialog(parent), currentShortcut_(currentShortcut),
           configPath_(configPath), pendingShortcut_(currentShortcut) {
@@ -30,20 +29,37 @@ public:
         setFont(QFont(QStringLiteral("Microsoft YaHei UI"), 10));
         setStyleSheet(QStringLiteral(
             "QDialog#houdini_chinese_hotkey_settings { background:#292b2e; }"
-            "QDialog#houdini_chinese_hotkey_settings QLabel { color:#d2d5d9; background:transparent; font-size:20px; }"
-            "QDialog#houdini_chinese_hotkey_settings QLabel#hotkeyInstruction { color:#eef0f2; }"
-            "QDialog#houdini_chinese_hotkey_settings QLabel#hotkeyHint { color:#a5abb2; }"
-            "QDialog#houdini_chinese_hotkey_settings QLabel#hotkeyError { color:#ff9f96; }"
-            "QDialog#houdini_chinese_hotkey_settings QPushButton { color:#e6e8ea; background:#383b3f; border:1px solid #50545a; border-radius:5px; padding:7px 16px; min-height:30px; font-size:20px; }"
-            "QDialog#houdini_chinese_hotkey_settings QPushButton:hover { background:#45494e; border-color:#62676e; }"
-            "QDialog#houdini_chinese_hotkey_settings QPushButton:pressed { background:#303337; }"
-            "QDialog#houdini_chinese_hotkey_settings QPushButton:focus { border-color:#6ba7df; }"
-            "QDialog#houdini_chinese_hotkey_settings QPushButton#hotkeyCapture { color:#f2f4f6; background:#202225; border-color:#5b6067; min-height:34px; }"
-            "QDialog#houdini_chinese_hotkey_settings QPushButton#hotkeyCapture:focus { border-color:#5b9bd5; }"
-            "QDialog#houdini_chinese_hotkey_settings QPushButton#hotkeyReset { color:#c3c8cd; background:transparent; }"
-            "QDialog#houdini_chinese_hotkey_settings QPushButton#hotkeyAccept { color:white; background:#3979b8; border-color:#5597d2; }"
-            "QDialog#houdini_chinese_hotkey_settings QPushButton#hotkeyAccept:hover { background:#4488c7; }"
-            "QDialog#houdini_chinese_hotkey_settings QPushButton:disabled { background:#34373a; color:#777c82; border-color:#464a4f; }"));
+            "QDialog#houdini_chinese_hotkey_settings QLabel { color:#d2d5d9; "
+            "background:transparent; font-size:20px; }"
+            "QDialog#houdini_chinese_hotkey_settings QLabel#hotkeyInstruction "
+            "{ color:#eef0f2; }"
+            "QDialog#houdini_chinese_hotkey_settings QLabel#hotkeyHint { "
+            "color:#a5abb2; }"
+            "QDialog#houdini_chinese_hotkey_settings QLabel#hotkeyError { "
+            "color:#ff9f96; }"
+            "QDialog#houdini_chinese_hotkey_settings QPushButton { "
+            "color:#e6e8ea; background:#383b3f; border:1px solid #50545a; "
+            "border-radius:5px; padding:7px 16px; min-height:30px; "
+            "font-size:20px; }"
+            "QDialog#houdini_chinese_hotkey_settings QPushButton:hover { "
+            "background:#45494e; border-color:#62676e; }"
+            "QDialog#houdini_chinese_hotkey_settings QPushButton:pressed { "
+            "background:#303337; }"
+            "QDialog#houdini_chinese_hotkey_settings QPushButton:focus { "
+            "border-color:#6ba7df; }"
+            "QDialog#houdini_chinese_hotkey_settings QPushButton#hotkeyCapture "
+            "{ color:#f2f4f6; background:#202225; border-color:#5b6067; "
+            "min-height:34px; }"
+            "QDialog#houdini_chinese_hotkey_settings "
+            "QPushButton#hotkeyCapture:focus { border-color:#5b9bd5; }"
+            "QDialog#houdini_chinese_hotkey_settings QPushButton#hotkeyReset { "
+            "color:#c3c8cd; background:transparent; }"
+            "QDialog#houdini_chinese_hotkey_settings QPushButton#hotkeyAccept "
+            "{ color:white; background:#3979b8; border-color:#5597d2; }"
+            "QDialog#houdini_chinese_hotkey_settings "
+            "QPushButton#hotkeyAccept:hover { background:#4488c7; }"
+            "QDialog#houdini_chinese_hotkey_settings QPushButton:disabled { "
+            "background:#34373a; color:#777c82; border-color:#464a4f; }"));
 
         auto *layout = new QVBoxLayout(this);
         layout->setContentsMargins(20, 18, 20, 18);
@@ -61,9 +77,11 @@ public:
         layout->addWidget(capture_);
 
         auto *hint = new QLabel(
-            QStringLiteral("支持 F1–F12，或 Ctrl / Shift / Alt + 普通按键。"),
+            QStringLiteral("支持 F1–F12，或 Ctrl / Shift / Alt + 普通按键。\n"
+                           "Shift + ~ 固定为一次性未翻译词条嗅探。"),
             this);
         hint->setObjectName(QStringLiteral("hotkeyHint"));
+        hint->setWordWrap(true);
         layout->addWidget(hint);
 
         error_ = new QLabel(this);
@@ -88,11 +106,12 @@ public:
         buttons->addWidget(cancel);
         buttons->addWidget(ok_);
 
-        connect(capture_, &QPushButton::clicked,
-                this, [this] { beginCapture(); });
+        connect(capture_, &QPushButton::clicked, this,
+                [this] { beginCapture(); });
         connect(reset, &QPushButton::clicked, this, [this] {
-            pendingShortcut_ =
-                HoudiniChineseConfig::defaultToggleShortcut();
+            // Reset edits the pending value only. Persisting here made Cancel
+            // unable to cancel a reset, unlike every other edit in the dialog.
+            pendingShortcut_ = HoudiniChineseConfig::defaultToggleShortcut();
             finishCapture();
             clearError();
         });
@@ -102,17 +121,12 @@ public:
         finishCapture();
     }
 
-protected:
+  protected:
     void accept() override {
         if (capturing_)
             return;
-        QString error;
-        if (!HoudiniChineseConfig::saveToggleShortcut(
-                configPath_, pendingShortcut_, &error)) {
-            showError(QStringLiteral("保存失败：") + error);
+        if (!saveShortcut(pendingShortcut_))
             return;
-        }
-        currentShortcut_ = pendingShortcut_;
         QDialog::accept();
     }
 
@@ -163,8 +177,8 @@ protected:
         }
         if (key == Qt::Key_Meta) {
             swallowedReleases_.insert(key);
-            showError(QStringLiteral(
-                "不支持 Win 键，请使用 Ctrl、Shift 或 Alt。"));
+            showError(
+                QStringLiteral("不支持 Win 键，请使用 Ctrl、Shift 或 Alt。"));
             event->accept();
             return true;
         }
@@ -185,7 +199,18 @@ protected:
         return true;
     }
 
-private:
+  private:
+    bool saveShortcut(const QKeySequence &shortcut) {
+        QString error;
+        if (!HoudiniChineseConfig::saveToggleShortcut(configPath_, shortcut,
+                                                      &error)) {
+            showError(QStringLiteral("保存失败：") + error);
+            return false;
+        }
+        currentShortcut_ = shortcut;
+        return true;
+    }
+
     void beginCapture() {
         capturing_ = true;
         swallowedReleases_.clear();
@@ -198,9 +223,8 @@ private:
     void finishCapture() {
         capturing_ = false;
         ok_->setEnabled(true);
-        capture_->setText(
-            QStringLiteral("当前：") +
-            pendingShortcut_.toString(QKeySequence::NativeText));
+        capture_->setText(QStringLiteral("当前：") +
+                          pendingShortcut_.toString(QKeySequence::NativeText));
     }
 
     void clearError() {

@@ -23,26 +23,31 @@ inline void appendUtf8(std::string &output, uint32_t codePoint) {
         output.push_back(static_cast<char>(0x80U | (codePoint & 0x3FU)));
     } else if (codePoint <= 0xFFFF) {
         output.push_back(static_cast<char>(0xE0U | (codePoint >> 12U)));
-        output.push_back(static_cast<char>(0x80U | ((codePoint >> 6U) & 0x3FU)));
+        output.push_back(
+            static_cast<char>(0x80U | ((codePoint >> 6U) & 0x3FU)));
         output.push_back(static_cast<char>(0x80U | (codePoint & 0x3FU)));
     } else {
         output.push_back(static_cast<char>(0xF0U | (codePoint >> 18U)));
-        output.push_back(static_cast<char>(0x80U | ((codePoint >> 12U) & 0x3FU)));
-        output.push_back(static_cast<char>(0x80U | ((codePoint >> 6U) & 0x3FU)));
+        output.push_back(
+            static_cast<char>(0x80U | ((codePoint >> 12U) & 0x3FU)));
+        output.push_back(
+            static_cast<char>(0x80U | ((codePoint >> 6U) & 0x3FU)));
         output.push_back(static_cast<char>(0x80U | (codePoint & 0x3FU)));
     }
 }
 
 class Parser final {
-public:
-    explicit Parser(const std::string &json) : json_(json) {}
+  public:
+    // Parsing can be repeated after construction, including construction from
+    // a temporary string. Keep the input alive for the parser's full lifetime.
+    explicit Parser(std::string json) : json_(std::move(json)) {}
 
     bool parseDictionaryDocument(DictionaryDocument &document) {
+        position_ = 0;
         DictionaryDocument parsed;
         bool foundTranslations = false;
         bool foundTemplates = false;
-        if (json_.size() >= 3 &&
-            static_cast<unsigned char>(json_[0]) == 0xEF &&
+        if (json_.size() >= 3 && static_cast<unsigned char>(json_[0]) == 0xEF &&
             static_cast<unsigned char>(json_[1]) == 0xBB &&
             static_cast<unsigned char>(json_[2]) == 0xBF) {
             position_ = 3;
@@ -90,7 +95,7 @@ public:
         return true;
     }
 
-private:
+  private:
     static bool validUtf8(const std::string &text) noexcept {
         size_t position = 0;
         while (position < text.size()) {
@@ -133,9 +138,12 @@ private:
     }
 
     static int hexDigit(char value) noexcept {
-        if (value >= '0' && value <= '9') return value - '0';
-        if (value >= 'a' && value <= 'f') return value - 'a' + 10;
-        if (value >= 'A' && value <= 'F') return value - 'A' + 10;
+        if (value >= '0' && value <= '9')
+            return value - '0';
+        if (value >= 'a' && value <= 'f')
+            return value - 'a' + 10;
+        if (value >= 'A' && value <= 'F')
+            return value - 'A' + 10;
         return -1;
     }
 
@@ -187,8 +195,8 @@ private:
             if (!readHexCodeUnit(second) || second < 0xDC00 || second > 0xDFFF)
                 return false;
             codePoint = 0x10000U +
-                ((static_cast<uint32_t>(first) - 0xD800U) << 10U) +
-                (static_cast<uint32_t>(second) - 0xDC00U);
+                        ((static_cast<uint32_t>(first) - 0xD800U) << 10U) +
+                        (static_cast<uint32_t>(second) - 0xDC00U);
         }
         appendUtf8(output, codePoint);
         return true;
@@ -213,14 +221,30 @@ private:
                 return false;
             const char escaped = json_[position_++];
             switch (escaped) {
-            case '"': output.push_back('"'); break;
-            case '\\': output.push_back('\\'); break;
-            case '/': output.push_back('/'); break;
-            case 'b': output.push_back('\b'); break;
-            case 'f': output.push_back('\f'); break;
-            case 'n': output.push_back('\n'); break;
-            case 'r': output.push_back('\r'); break;
-            case 't': output.push_back('\t'); break;
+            case '"':
+                output.push_back('"');
+                break;
+            case '\\':
+                output.push_back('\\');
+                break;
+            case '/':
+                output.push_back('/');
+                break;
+            case 'b':
+                output.push_back('\b');
+                break;
+            case 'f':
+                output.push_back('\f');
+                break;
+            case 'n':
+                output.push_back('\n');
+                break;
+            case 'r':
+                output.push_back('\r');
+                break;
+            case 't':
+                output.push_back('\t');
+                break;
             case 'u':
                 if (!parseUnicodeEscape(output))
                     return false;
@@ -264,8 +288,8 @@ private:
         const size_t start = position_;
         consume('-');
         if (consume('0')) {
-            if (position_ < json_.size() &&
-                json_[position_] >= '0' && json_[position_] <= '9') {
+            if (position_ < json_.size() && json_[position_] >= '0' &&
+                json_[position_] <= '9') {
                 return false;
             }
         } else {
@@ -364,16 +388,17 @@ private:
                consumeLiteral("null") || skipNumber();
     }
 
-    const std::string &json_;
+    const std::string json_;
     size_t position_ = 0;
 };
 
-inline bool parseTranslations(
-    const std::string &json,
-    std::unordered_map<std::string, std::string> &translations) {
+inline bool
+parseTranslations(const std::string &json,
+                  std::unordered_map<std::string, std::string> &translations) {
     DictionaryDocument document;
     if (!Parser(json).parseDictionaryDocument(document) ||
-        !document.hasTranslations) return false;
+        !document.hasTranslations)
+        return false;
     translations = std::move(document.translations);
     return true;
 }

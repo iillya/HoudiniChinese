@@ -4,13 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import tempfile
 from pathlib import Path
 
 
-RELEASE_PATTERN = re.compile(r"^(20\.5|21\.0|22\.0)$")
+RELEASE_PATTERN = re.compile(r"^[1-9][0-9]*\.[0-9]+$")
 
 
 def generate(template: Path, output: Path, release: str) -> None:
@@ -19,6 +20,9 @@ def generate(template: Path, output: Path, release: str) -> None:
     source = template.read_text(encoding="utf-8")
     if source.count("@HOUDINI_VERSION@") != 1:
         raise ValueError("package template must contain exactly one version token")
+    rendered = source.replace("@HOUDINI_VERSION@", release)
+    if not isinstance(json.loads(rendered), dict):
+        raise ValueError("package manifest must be a JSON object")
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary: Path | None = None
     try:
@@ -26,7 +30,7 @@ def generate(template: Path, output: Path, release: str) -> None:
                 mode="w", encoding="utf-8", newline="\n", delete=False,
                 dir=output.parent, prefix=f".{output.name}.", suffix=".tmp") as stream:
             temporary = Path(stream.name)
-            stream.write(source.replace("@HOUDINI_VERSION@", release))
+            stream.write(rendered)
         os.replace(temporary, output)
     finally:
         if temporary:

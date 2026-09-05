@@ -18,8 +18,8 @@ inline uint32_t nextCodePoint(const QString &text, qsizetype &index,
         if (second >= 0xDC00 && second <= 0xDFFF) {
             ++index;
             return 0x10000U +
-                ((static_cast<uint32_t>(first) - 0xD800U) << 10U) +
-                (static_cast<uint32_t>(second) - 0xDC00U);
+                   ((static_cast<uint32_t>(first) - 0xD800U) << 10U) +
+                   (static_cast<uint32_t>(second) - 0xDC00U);
         }
     }
     if (first >= 0xD800 && first <= 0xDFFF)
@@ -36,8 +36,8 @@ inline void forEachCodePoint(const QString &text, qsizetype begin,
 }
 
 template <typename Consumer>
-inline void forEachByte(const QString &text, qsizetype begin,
-                        qsizetype end, Consumer consume) noexcept {
+inline void forEachByte(const QString &text, qsizetype begin, qsizetype end,
+                        Consumer consume) noexcept {
     forEachCodePoint(text, begin, end, [&consume](uint32_t value) {
         if (value <= 0x7F) {
             consume(static_cast<unsigned char>(value));
@@ -46,12 +46,15 @@ inline void forEachByte(const QString &text, qsizetype begin,
             consume(static_cast<unsigned char>(0x80U | (value & 0x3FU)));
         } else if (value <= 0xFFFF) {
             consume(static_cast<unsigned char>(0xE0U | (value >> 12U)));
-            consume(static_cast<unsigned char>(0x80U | ((value >> 6U) & 0x3FU)));
+            consume(
+                static_cast<unsigned char>(0x80U | ((value >> 6U) & 0x3FU)));
             consume(static_cast<unsigned char>(0x80U | (value & 0x3FU)));
         } else {
             consume(static_cast<unsigned char>(0xF0U | (value >> 18U)));
-            consume(static_cast<unsigned char>(0x80U | ((value >> 12U) & 0x3FU)));
-            consume(static_cast<unsigned char>(0x80U | ((value >> 6U) & 0x3FU)));
+            consume(
+                static_cast<unsigned char>(0x80U | ((value >> 12U) & 0x3FU)));
+            consume(
+                static_cast<unsigned char>(0x80U | ((value >> 6U) & 0x3FU)));
             consume(static_cast<unsigned char>(0x80U | (value & 0x3FU)));
         }
     });
@@ -79,12 +82,12 @@ inline bool equals(const QString &text, qsizetype begin, qsizetype end,
     bool equal = true;
     forEachByte(text, begin, end,
                 [utf8, utf8Length, &position, &equal](unsigned char value) {
-        if (position >= utf8Length ||
-            static_cast<unsigned char>(utf8[position]) != value) {
-            equal = false;
-        }
-        ++position;
-    });
+                    if (position >= utf8Length ||
+                        static_cast<unsigned char>(utf8[position]) != value) {
+                        equal = false;
+                    }
+                    ++position;
+                });
     return equal && position == utf8Length;
 }
 

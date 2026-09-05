@@ -25,13 +25,7 @@ rem contains the required headers. The matrix script performs ordered discovery
 rem when more than one version is installed.
 if not defined HFS (
     for /d %%D in ("C:\Program Files\Side Effects Software\Houdini *") do (
-        if exist "%%~fD\toolkit\include\SYS\SYS_Version.h" (
-            for /f "tokens=3" %%V in ('findstr /b /c:"#define SYS_VERSION_RELEASE " "%%~fD\toolkit\include\SYS\SYS_Version.h"') do (
-                if /I "%%~V"=="20.5" set "HFS=%%~fD"
-                if /I "%%~V"=="21.0" set "HFS=%%~fD"
-                if /I "%%~V"=="22.0" set "HFS=%%~fD"
-            )
-        )
+        if exist "%%~fD\toolkit\include\SYS\SYS_Version.h" if exist "%%~fD\bin\Qt6Core.dll" set "HFS=%%~fD"
     )
 )
 
@@ -64,15 +58,14 @@ if not defined HMAJOR (
     echo [ERROR] Could not determine the Houdini major version from SYS_Version.h.
     exit /b 1
 )
-if /I not "%HVER%"=="20.5" if /I not "%HVER%"=="21.0" if /I not "%HVER%"=="22.0" (
-    echo [ERROR] Unsupported Houdini release %HVER%. Supported Qt 6 targets: 20.5, 21.0, 22.0.
-    exit /b 1
-)
-
 set "QTVERSION="
-for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "$v = [version](Get-Item -LiteralPath '%HFS%\bin\Qt6Core.dll').VersionInfo.FileVersion; '{0}.{1}.{2}' -f $v.Major,$v.Minor,$v.Build"`) do set "QTVERSION=%%V"
+for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "$v = [version](Get-Item -LiteralPath (Join-Path $env:HFS 'bin\Qt6Core.dll')).VersionInfo.FileVersion; '{0}.{1}.{2}' -f $v.Major,$v.Minor,$v.Build"`) do set "QTVERSION=%%V"
 if not defined QTVERSION (
     echo [ERROR] Could not determine the Houdini Qt runtime version.
+    exit /b 1
+)
+if defined QT6_BASELINE if not exist "%QT6_BASELINE%\lib\Qt6Core.lib" (
+    echo [ERROR] Explicit QT6_BASELINE is not a Qt SDK.
     exit /b 1
 )
 set "QT=%QT6_BASELINE%"
@@ -86,7 +79,7 @@ if not exist "%QT%\lib\Qt6Core.lib" (
 )
 
 set "QTSDKVERSION="
-for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "$v = [version](Get-Item -LiteralPath '%QT%\bin\Qt6Core.dll').VersionInfo.FileVersion; '{0}.{1}.{2}' -f $v.Major,$v.Minor,$v.Build"`) do set "QTSDKVERSION=%%V"
+for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "$v = [version](Get-Item -LiteralPath (Join-Path $env:QT 'bin\Qt6Core.dll')).VersionInfo.FileVersion; '{0}.{1}.{2}' -f $v.Major,$v.Minor,$v.Build"`) do set "QTSDKVERSION=%%V"
 if /I not "%QTSDKVERSION%"=="%QTVERSION%" (
     echo [ERROR] Qt SDK %QTSDKVERSION% does not match Houdini Qt runtime %QTVERSION%.
     exit /b 1
@@ -112,58 +105,22 @@ if not exist "%ROOT%\translations\templates_zh.json" (
     exit /b 1
 )
 
-for %%I in ("%OUT%\..") do set "OUTPARENT=%%~fI"
-if /I "%OUT%"=="%OUTPARENT%" (
-    echo [ERROR] Refusing to use a drive root as the build output: %OUT%
-    exit /b 1
-)
-if /I "%OUT%"=="%ROOT%" (
-    echo [ERROR] Refusing to use the project root as the build output.
-    exit /b 1
-)
-set "MANAGED_OUTPUT=0"
-if /I "%OUT%"=="%ROOT%\build\out" set "MANAGED_OUTPUT=1"
-if /I "%HOUDINI_CHINESE_MANAGED_OUTPUT%"=="1" set "MANAGED_OUTPUT=1"
-if exist "%OUT%" if not exist "%OUT%\.houdini_chinese_build_output" if "%MANAGED_OUTPUT%"=="0" (
-    echo [ERROR] Existing output is not owned by this build: %OUT%
-    echo Remove it manually or choose an empty HOUDINI_CHINESE_OUT directory.
-    exit /b 1
-)
-if not exist "%OUT%" mkdir "%OUT%"
-if errorlevel 1 exit /b 1
->"%OUT%\.houdini_chinese_build_output" echo HoudiniChinese generated build output. Safe to regenerate.
-if exist "%OBJDIR%" rmdir /s /q "%OBJDIR%"
-if exist "%OUT%\package" rmdir /s /q "%OUT%\package"
-if exist "%OUT%\HoudiniChineseHook.dll" del /q "%OUT%\HoudiniChineseHook.dll"
-if exist "%OUT%\HoudiniChineseHook.exp" del /q "%OUT%\HoudiniChineseHook.exp"
-if exist "%OUT%\HoudiniChineseHook.lib" del /q "%OUT%\HoudiniChineseHook.lib"
-if exist "%OBJDIR%" (
-    echo [ERROR] Cannot clean generated object directory. Close applications using its files.
-    exit /b 1
-)
-if exist "%OUT%\package" (
-    echo [ERROR] Cannot clean generated package directory. Close applications using its files.
-    exit /b 1
-)
-if exist "%OUT%\HoudiniChineseHook.dll" (
-    echo [ERROR] Cannot replace generated DLL. Close applications using it.
-    exit /b 1
-)
-mkdir "%OBJDIR%"
-if errorlevel 1 exit /b 1
-mkdir "%OBJDIR%\detours"
-if errorlevel 1 exit /b 1
-
 set "VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
 if not exist "%VCVARS%" (
     echo [ERROR] vcvars64.bat not found. Install VS2022 Build Tools.
     exit /b 1
 )
 call "%VCVARS%" >nul
+if errorlevel 1 exit /b 1
+
+rem Cleanup is performed in one shell after validating resolved paths, ownership
+rem and every descendant for links/junctions. Existing unmarked data is refused.
+powershell -NoProfile -ExecutionPolicy Bypass -File "%CPP%\prepare_build_output.ps1" -ProjectRoot "%ROOT%" -OutputDirectory "%OUT%"
+if errorlevel 1 exit /b 1
 
 echo === Target: Houdini %HVER%, Qt %QTVERSION%, %CPPSTD% ===
 echo === Compiling Detours ===
-cl /nologo /O2 /W3 /c /EHsc /std:c++17 /Zc:gotoScope- ^
+cl /nologo /O2 /MD /W3 /c /EHsc /std:c++17 /Zc:gotoScope- ^
    /DWIN32_LEAN_AND_MEAN /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS ^
    /I"%CPP%\detours" /Fo"%OBJDIR%\detours\\" ^
    "%CPP%\detours\creatwth.cpp" "%CPP%\detours\detours.cpp" ^
@@ -176,7 +133,7 @@ lib /nologo /OUT:"%OBJDIR%\detours.lib" "%OBJDIR%\detours\*.obj"
 if errorlevel 1 exit /b 1
 
 echo === Compiling hook DLL (Qt 6) ===
-cl /nologo /O2 /W4 /WX /c /EHsc /std:%CPPSTD% /Zc:__cplusplus /permissive- /utf-8 ^
+cl /nologo /O2 /MD /W4 /WX /c /EHsc /std:%CPPSTD% /Zc:__cplusplus /permissive- /utf-8 ^
    /DAMD64 /DSIZEOF_VOID_P=8 /DSESI_LITTLE_ENDIAN /DSWAP_BITFIELDS ^
    /DWIN32 /D_WIN32_WINNT=0x0600 /DNOMINMAX /DSTRICT /DWIN32_LEAN_AND_MEAN ^
    /DQT_NO_KEYWORDS /D_CRT_SECURE_NO_DEPRECATE /D_CRT_NONSTDC_NO_DEPRECATE ^
@@ -188,13 +145,27 @@ cl /nologo /O2 /W4 /WX /c /EHsc /std:%CPPSTD% /Zc:__cplusplus /permissive- /utf-
    /Fo"%OBJDIR%\hook.obj"
 if errorlevel 1 exit /b 1
 
+rem Qt and the HDK use the dynamic MSVC runtime.  Inline Qt containers may be
+rem allocated inside Qt and released inside this DLL, so /MT would corrupt the
+rem host heap when those module boundaries are crossed.
+dumpbin /directives "%OBJDIR%\hook.obj" | findstr /c:"/DEFAULTLIB:MSVCRT" >nul
+if errorlevel 1 (
+    echo [ERROR] hook.obj was not built with the dynamic MSVC runtime.
+    exit /b 1
+)
+dumpbin /directives "%OBJDIR%\detours\detours.obj" | findstr /c:"/DEFAULTLIB:MSVCRT" >nul
+if errorlevel 1 (
+    echo [ERROR] Detours was not built with the dynamic MSVC runtime.
+    exit /b 1
+)
+
 link /nologo /DLL "%OBJDIR%\hook.obj" ^
    /OUT:"%OUT%\HoudiniChineseHook.dll" ^
    /IMPLIB:"%OBJDIR%\HoudiniChineseHook.lib" ^
    /LIBPATH:"%HFS%\custom\houdini\dsolib" ^
    "%OBJDIR%\detours.lib" ^
    libUT.lib ^
-   "%QT%\lib\Qt6Core.lib" "%QT%\lib\Qt6Gui.lib" "%QT%\lib\Qt6Widgets.lib" ^
+   "%QT%\lib\Qt6Core.lib" "%QT%\lib\Qt6Gui.lib" "%QT%\lib\Qt6Widgets.lib" "%QT%\lib\Qt6Qml.lib" "%QT%\lib\Qt6Quick.lib" ^
    user32.lib psapi.lib version.lib
 if errorlevel 1 exit /b 1
 

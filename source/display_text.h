@@ -26,7 +26,8 @@ inline QString removeMnemonicMarkers(const QString &text) {
         }
         const bool hasNext = index + 1 < text.size();
         const QChar next = hasNext ? text[index + 1] : QChar();
-        const bool likelyMnemonic = hasNext && next.isLetterOrNumber() &&
+        const bool likelyMnemonic =
+            hasNext && next.isLetterOrNumber() &&
             (index == 0 || text[index - 1].isSpace() || next.isLower());
         if (!likelyMnemonic)
             result += QLatin1Char('&');

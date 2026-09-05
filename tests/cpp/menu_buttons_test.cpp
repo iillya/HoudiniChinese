@@ -1,0 +1,202 @@
+#include "../../source/menu_buttons.h"
+#include "../../source/editor_focus.h"
+#include <QtTest/QTest>
+#include "../../source/menu_row_anchor.h"
+#include "../../source/native_rtti.h"
+#include <memory>
+#include <vector>
+#include <cassert>
+#include <iostream>
+
+using namespace HoudiniChineseButtons;
+
+static void flush() {
+    for (int i = 0; i < 3; ++i)
+        QCoreApplication::processEvents();
+}
+
+struct FakeFeel {
+    const char *type = ".?AVUI_Feel@@";
+    QRect rect;
+    FakeFeel *parent = nullptr;
+    std::vector<std::unique_ptr<FakeFeel>> children;
+    FakeFeel *add(QRect geometry, const char *name = ".?AVUI_Feel@@") {
+        auto child = std::make_unique<FakeFeel>();
+        child->type = name;
+        child->rect = geometry;
+        child->parent = this;
+        auto *result = child.get();
+        children.push_back(std::move(child));
+        return result;
+    }
+};
+
+static void checkNativeAnchor() {
+    const HoudiniChineseMenuRow::Api api{
+        [](void *p) -> void * { return static_cast<FakeFeel *>(p)->parent; },
+        [](void *p) { return int(static_cast<FakeFeel *>(p)->children.size()); },
+        [](void *p, int i) -> void * { return static_cast<FakeFeel *>(p)->children[size_t(i)].get(); },
+        [](void *p, const char *name) { return p && std::strcmp(static_cast<FakeFeel *>(p)->type, name) == 0; },
+        [](void *p) { return p ? static_cast<FakeFeel *>(p)->rect : QRect(); }
+    };
+    FakeFeel root;
+    root.rect = QRect(0, 0, 1800, 1000);
+    auto *row = root.add(QRect(15, 2, 1785, 35));
+    auto *scroller = row->add(QRect(15, 2, 470, 35));
+    scroller->add(QRect(15, 2, 470, 35), ".?AVUI_MenuBar@@");
+    auto *group = row->add(QRect(485, 2, 900, 35));
+    auto *desktop = group->add(QRect(500, 2, 234, 35));
+    desktop->add(desktop->rect, ".?AVUI_DropDownMenu@@");
+    auto *take = group->add(QRect(740, 2, 192, 35));
+    take->add(take->rect, ".?AVUI_DropDownMenu@@");
+    auto *spacer = group->add(QRect(938, 8, 2, 24));
+    QRect space = HoudiniChineseMenuRow::availableSpace(&root, api);
+    assert(space == QRect(945, 2, 435, 35));
+    // Widening Take and changing other native controls changes the boundary.
+    take->rect.setWidth(292);
+    take->children[0]->rect = take->rect;
+    spacer->rect.translate(100, 0);
+    space = HoudiniChineseMenuRow::availableSpace(&root, api);
+    assert(space.left() == 1045 && space.right() == 1379);
+    auto *extra = group->add(QRect(1040, 2, 80, 35));
+    assert(HoudiniChineseMenuRow::availableSpace(&root, api).left() == 1125);
+    extra->add(extra->rect, ".?AVUI_DropDownMenu@@");
+    assert(HoudiniChineseMenuRow::availableSpace(&root, api).isEmpty());
+    extra->rect = QRect();
+    assert(!HoudiniChineseMenuRow::availableSpace(&root, api).isEmpty());
+    take->rect = QRect();
+    assert(HoudiniChineseMenuRow::availableSpace(&root, api).isEmpty());
+}
+
+class RttiLeft { public: virtual ~RttiLeft() = default; int left = 1; };
+class RttiRight { public: virtual ~RttiRight() = default; int right = 2; };
+class RttiBoth final : public RttiLeft, public RttiRight {};
+class RttiVirtual final : public virtual RttiLeft {};
+
+static void checkBaseAdjustment() {
+    RttiBoth object;
+    RttiRight *right = &object;
+    using HoudiniChineseNativeRtti::nonVirtualBase;
+    assert(nonVirtualBase(right, ".?AVRttiLeft@@") == static_cast<RttiLeft *>(&object));
+    assert(nonVirtualBase(&object, ".?AVRttiRight@@") == right);
+    assert(nonVirtualBase(right, ".?AVUnknown@@") == nullptr);
+    RttiVirtual virtualBase;
+    assert(nonVirtualBase(&virtualBase, ".?AVRttiLeft@@") == nullptr);
+}
+
+static void checkEditorLifetime() {
+    HoudiniChineseEditors::Focus focus;
+    auto *first = new QWidget;
+    auto *second = new QWidget;
+    focus.set(first);
+    assert(focus.active() && focus.widget() == first);
+    focus.set(second);
+    delete first;
+    assert(focus.active() && focus.widget() == second);
+    // No FocusOut is sent for this manually tracked, never-focused widget.
+    delete second;
+    assert(!focus.active() && focus.widget() == nullptr);
+    QWidget next;
+    focus.set(&next);
+    focus.clearIf(&next);
+    assert(!focus.active());
+}
+
+int main(int argc, char **argv) {
+    QApplication app(argc, argv);
+    checkNativeAnchor();
+    checkBaseAdjustment();
+    checkEditorLifetime();
+    QWidget root;
+    root.resize(640, 200);
+    root.show();
+    int toggles = 0, settings = 0, author = 0;
+    bool enabled = true;
+    QRect space(10, 5, 570, 30);
+    Pair *pair = nullptr;
+    pair = new Pair(&root, [&](Action action) {
+        if (action == Action::ToggleLanguage) {
+            ++toggles;
+            enabled = !enabled;
+            pair->setState(enabled, true, QStringLiteral("F3"));
+        } else if (action == Action::EditShortcut) {
+            ++settings;
+        } else {
+            ++author;
+        }
+    }, [&] { return space; });
+    pair->setState(true, true, QStringLiteral("F3"));
+    pair->refresh();
+    flush();
+    auto *language = root.findChild<QToolButton *>(QStringLiteral("houdini_chinese_language_button"));
+    auto *link = root.findChild<QToolButton *>(QStringLiteral("houdini_chinese_author_button"));
+    assert(language && link && language->isVisible() && link->isVisible());
+    auto *bar = root.findChild<QFrame *>(QStringLiteral("houdini_chinese_button_bar"));
+    assert(bar && bar->testAttribute(Qt::WA_NativeWindow));
+    assert(bar->geometry().left() == space.left());
+    assert(language->isChecked());
+    QTest::mouseClick(language, Qt::LeftButton);
+    flush();
+    assert(toggles == 1 && !language->isChecked());
+    QTest::mouseClick(language, Qt::LeftButton);
+    flush();
+    assert(toggles == 2 && language->isChecked());
+    QTest::mouseClick(link, Qt::LeftButton);
+    flush();
+    assert(author == 1 && toggles == 2);
+    QTest::mouseClick(language, Qt::RightButton);
+    flush();
+    assert(settings == 1 && toggles == 2);
+    // Dragging off either gesture must never dispatch an action.
+    QTest::mousePress(language, Qt::LeftButton);
+    QTest::mouseRelease(language, Qt::LeftButton, Qt::NoModifier, QPoint(-20, -20));
+    QTest::mousePress(language, Qt::RightButton);
+    QTest::mouseRelease(language, Qt::RightButton, Qt::NoModifier, QPoint(-20, -20));
+    flush();
+    assert(toggles == 2 && settings == 1);
+    // Painting the same anchors must not duplicate buttons or callbacks.
+    for (int i = 0; i < 10; ++i) {
+        pair->refresh();
+    }
+    flush();
+    assert(root.findChildren<QToolButton *>().size() == 2);
+    pair->setState(false, true, QStringLiteral("Ctrl+Shift+L"));
+    assert(!language->isChecked());
+    assert(language->toolTip().contains(QStringLiteral("Ctrl+Shift+L")));
+    pair->setState(false, false, QStringLiteral("F3"));
+    assert(!language->isEnabled() && link->isEnabled());
+    // The host can reflow without a Qt resize (e.g. Desktop/Take changes).
+    space.translate(30, 0);
+    pair->refresh();
+    assert(bar->geometry().left() == space.left());
+    // If the native layout is unavailable or too narrow, hide both targets.
+    space = QRect(20, 5, 30, 30);
+    pair->refresh();
+    assert(!language->isVisible() && !link->isVisible());
+    space = QRect();
+    pair->refresh();
+    assert(!bar->isVisible());
+    space = QRect(20, 5, 570, 30);
+    root.resize(700, 200);
+    flush();
+    assert(bar->isVisible() && bar->geometry().left() == 20);
+    root.hide();
+    flush();
+    assert(!bar->isVisible());
+    root.show();
+    flush();
+    assert(bar->isVisible());
+    // Layout invalidation between click and queued dispatch cancels the action.
+    pair->setState(true, true, QStringLiteral("F3"));
+    language->click();
+    space = QRect();
+    pair->refresh();
+    flush();
+    assert(toggles == 2 && language->isChecked());
+    // Destroying the owner cancels pending work safely.
+    auto *temporary = new QWidget;
+    new Pair(temporary, [&](Action) { assert(false); }, [] { return QRect(0, 0, 180, 30); });
+    delete temporary;
+    flush();
+    std::cout << "menu_buttons_test: passed\n";
+}

@@ -1,8 +1,8 @@
 # HoudiniChinese
 
-HoudiniChinese 是面向 Windows 版 Houdini 20.5、21.0 和 22.0（Qt 6）的
+HoudiniChinese 是面向 Windows 版 Houdini Qt 6 x64 构建的
 纯显示层中文插件。它通过 Houdini 官方 Package 机制加载，不需要安装器，
-也不需要单独的中文启动器。仓库中签入的现成 Package 面向 Houdini 22.0；
+也不需要单独的中文启动器。仓库中的默认 Package 配置面向 Houdini 22.0，DLL 由源码构建生成；
 其他版本必须使用对应版本的 HDK 和 Qt SDK 单独构建，不能混用 DLL。
 
 ## 使用方式
@@ -10,7 +10,14 @@ HoudiniChinese 是面向 Windows 版 Houdini 20.5、21.0 和 22.0（Qt 6）的
 1. 关闭 Houdini。
 2. 将 `HoudiniChinese.json` 和 `HoudiniChinese` 文件夹复制到：
    `%USERPROFILE%\Documents\houdiniX.Y\packages\`
-3. 正常启动 Houdini。菜单栏中的“中/英”可以切换显示语言。
+3. 正常启动 Houdini。左键单击顶部 Take 选择器后面的“中/英”可切换显示语言，
+   右键单击可设置快捷键；左键单击作者名称可打开作者主页。
+
+这两个按钮由一个紧凑的 Qt 容器统一排版，Qt 处理点击、悬停和拖出取消。
+插件只读取原生 Desktop/Take 控件的边界，将按钮放在其后的空白区域，
+不创建空子菜单，也不修改原生菜单的启用状态或鼠标事件。
+窗口缩放时会重新定位；空白不足或无法识别布局时隐藏按钮，快捷键仍可使用。
+该位置依赖 Houdini 内部布局，并非公开的菜单栏插入 API；其他版本需重新验证。
 
 正确的目录结构如下：
 
@@ -41,21 +48,23 @@ Documents\houdiniX.Y\packages\
 - 只替换绘制和测量阶段使用的显示文本。
 - 不修改 Houdini 控件、模型、节点名称、参数值、路径或用户输入。
 - 中英文切换只刷新显示缓存，不写回工程数据。
-- 启动时会核对编译时与运行时的 HDK API；不一致时保持英文且不安装 Hook。
+- Houdini 原生文字在绘制与测宽阶段翻译；文字虚函数优先挂接实现入口，
+  若近地址空间不足导致挂接失败，则恢复虚函数表和导入表入口，保证材质树等
+  已有显示路径仍可翻译。备用路径覆盖虚函数与跨 DLL 调用，不覆盖全部内部直接调用。
+- 启动时会核对编译时与运行时的 HDK API 及完整 Qt 版本；任一不一致时保持
+  英文且不安装 Hook。
 - 当前实测环境为 Houdini 22.0.368、Windows x64、Qt 6.8.3。
 
 ## 版本兼容性
 
-| Houdini | GUI 版本 | 状态 |
-|---|---|---|
-| 20.5 | Qt 6 | 支持分版本构建；需要 20.5 HDK 和匹配的 Qt 6 SDK |
-| 21.0 | Qt 6 | 支持分版本构建；需要 21.0 HDK 和匹配的 Qt 6 SDK |
-| 22.0 | Qt 6 | 已在 22.0.368 / Qt 6.8.3 编译和运行验证 |
-| 20.5 / 21.0 的 Qt 5 构建 | Qt 5 | 不支持，构建脚本会拒绝 |
+分版本构建脚本按安装内容发现 Windows x64 Qt 6 HDK，不维护人工版本白名单。
+当前运行实测仅为 Houdini 22.0.368 / Qt 6.8.3；其他日常构建和版本需要单独
+编译并验证显示、菜单按钮及快捷键，构建成功不等于运行兼容。Qt 5 构建不兼容。
 
 每个生成包的 `enable` 表达式只允许目标 `major.minor` 版本加载。即使同一
 版本系列的日常构建发生 HDK ABI 变化，DLL 内的精确 API 校验也会阻止 Hook。
-私有符号按能力逐项解析；某项符号不存在时只关闭相应显示能力。
+Qt 私有布局接口还要求运行时版本与编译 SDK 完全一致。私有符号按能力逐项
+解析；某项符号不存在时只关闭相应显示能力。
 
 ## 从源码构建
 
@@ -64,9 +73,10 @@ Qt 6 x64 MSVC SDK，然后运行 `source\build.bat`。脚本会自动读取 Houd
 版本和 Qt DLL 版本；也可用 `HFS` 与 `QT6_BASELINE` 显式选择目标。可发布
 内容位于 `build\out\package\`；同级 DLL 只是构建产物。
 
-构建输出目录带有专用归属标记。默认输出和矩阵输出可安全重复生成；若通过
-`HOUDINI_CHINESE_OUT` 指向一个已经存在的自定义目录，该目录必须是之前由本
-项目创建的构建目录，否则脚本会拒绝清理，避免误删其他文件。
+构建输出目录带有专用归属标记。无论默认、矩阵还是自定义输出，已有非空目录
+都必须带有正确归属标记；新目录或空目录可以直接使用。清理仅针对已校验输出
+下的生成文件，并拒绝链接和目录联接。仓库内的输出只能放在 `build` 的子目录，
+不能将项目根目录、源码目录或磁盘根目录作为输出。
 
 本机装有多个 Houdini 版本时，运行 `source\build_matrix.ps1`。脚本会为每个
 检测到的 Qt 6 HDK 建立独立输出目录，并跳过缺少匹配 Qt SDK 的版本。由于
@@ -78,35 +88,35 @@ HDK ABI 可以在版本间变化，多版本兼容采用“每版本单独二进
 ```text
 source\                 C++ 插件源码和第三方 Detours 源码
 package\                Houdini Package 配置与菜单资源
-tools\                  词条提取、粗翻译等开发工具
+tools\                  Package 配置生成工具
 tests\                  C++ 与 Python 回归测试
 translations\           正式词典
-translations\drafts\    可加载但尚未审定的翻译草稿
-translations\inventory\ 完整库存、缺词表及历史库存归档（Git 忽略）
-examples\               Houdini 手工回归测试工程
+translations\drafts\    可选翻译草稿（默认不打包）
 build\                  编译、测试及本地工具运行环境（Git 忽略）
 ```
 
-运行 `tests\run.bat` 可执行全部 C++/Python 回归测试。
+运行 `tests\run.bat` 可执行全部现存 C++/Python 回归测试，包括离屏 Qt 按钮、
+快捷键设置、原生 Hook 备用入口、词典解析、缓存和构建目录清理。
+`tests\analyze.bat` 使用目标版本 HDK/Qt 执行 MSVC 静态分析。
 
-## 词条库存与开发采集
+## 模块职责
 
-用 Houdini 自带的 `hython` 运行统一库存提取器：
+- `hook.cpp`：加载宿主能力、注册文字 Hook、协调语言切换与刷新。
+- `display_text.h`、`translation_json.h`、`placeholder_templates.h`、
+  `translation_lookup_cache.h`：词条读取、显示文本处理、模板匹配与查找缓存。
+- `native_dispatch_hook.h`、`native_rtti.h`、`runtime_compatibility.h`：
+  原生调用入口、类型边界和运行环境校验。
+- `hook_retry_policy.h`：限制 Hook 安装失败后的重试次数与频率。
+- `editor_focus.h`：跟踪输入控件焦点，避免翻译用户正在编辑的内容。
+- `menu_buttons.h`、`menu_row_anchor.h`：Qt 按钮交互与原生菜单行位置读取。
+- `plugin_config.h`、`hotkey_settings.h`：统一 INI 配置和快捷键设置窗口。
+- `shortcut_events.h`：处理快捷键占用、按下、重复和释放事件。
+- `untranslated_capture.h`、`native_tree_capture.h`、`native_control_capture.h`：
+  一次性未翻译文本采集。
+- `build.bat`、`build_matrix.ps1`、`prepare_build_output.ps1`：单目标构建、
+  多目标调度和生成目录的安全清理。
 
-```text
-"%HFS%\bin\hython.exe" tools\extract_houdini_inventory.py
-```
-
-它会解析 Houdini 编译 UI、`config/Dialogs`、文本 UI 资源，并通过官方
-`hou` API 枚举节点类型、参数模板和 Shelf。完整库存写入
-`translations\inventory\houdini_ui_inventory_v2.json`，未命中词条写入
-`translations\inventory\houdini_inventory_missing_zh.json`。提取器不把候选
-直接提升为正式译文。默认还会合并插件目录中的运行时采集文件；可重复传入
-`--runtime-capture <文件>` 合并其他测试会话。
-
-提取完成后运行 `python tools\filter_ui_inventory.py`，会在
-`translations\review\` 中生成高优先级 UI、普通 UI、仅运行时待确认、帮助
-文本四组词条，以及包含来源和出现次数的 TSV 审核索引。筛选不会修改完整库存。
+## 配置与开发采集
 
 插件首次运行会在 DLL 旁生成唯一的配置文件 `HoudiniChinese.ini`：
 
@@ -116,18 +126,17 @@ version=1
 
 [Hotkey]
 shortcut=F3
-
-[Capture]
-enabled=false
 ```
 
 `shortcut` 由插件的快捷键设置窗口维护，保存为可读的单段组合键，例如
 `F3` 或 `Ctrl+Shift+L`。组合键只接受 `Ctrl`、`Shift` 和 `Alt`，不接受
-`Win`。需要运行时 UI 采集时，将
-`Capture/enabled` 改为 `true` 后重启 Houdini；关闭时改回 `false` 并重启。
-启用后，统一翻译入口会收集未命中原文，每两秒批量保存到插件目录的
-`translations\untranslated_captured.pending.json`。绘制 Hook 本身不执行磁盘
-写入。插件不再读取旧的 `hotkeys.json`、`capture.enabled` 或采集环境变量。
+`Win`，并保留 `Shift + ~` 给一次性未翻译词条嗅探。按下该组合键时，插件
+只临时开启一次采集：扫描窗口、隐藏/折叠页、菜单、组合框、完整树表模型及
+无障碍文本，强制完成一轮自绘刷新，随后立即关闭采集并把增量合并保存到
+`translations\untranslated_captured.pending.json`。采集所需的文件读取、
+哈希表和 32 MiB 文本缓冲区只在按下该组合键后创建，保存成功后立即释放；
+嗅探功能在正常后台运行时不轮询、不写盘。插件不再读取旧的
+`Capture/enabled`、`hotkeys.json`、`capture.enabled` 或采集环境变量。
 草稿词典默认不进入正式构建；需要开发验证时设置
 `HOUDINI_CHINESE_INCLUDE_DRAFTS=1`。正式词典缺失或损坏时，插件保持英文，
 不会把草稿词典当作正式词典使用。

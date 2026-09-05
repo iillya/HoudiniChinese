@@ -4,20 +4,15 @@ for %%I in ("%~dp0..") do set "ROOT=%%~fI"
 set "CPP=%ROOT%\source"
 if not defined HFS (
     for /d %%D in ("C:\Program Files\Side Effects Software\Houdini *") do (
-        if exist "%%~fD\toolkit\include\SYS\SYS_Version.h" (
-            for /f "tokens=3" %%V in ('findstr /b /c:"#define SYS_VERSION_RELEASE " "%%~fD\toolkit\include\SYS\SYS_Version.h"') do (
-                if /I "%%~V"=="20.5" set "HFS=%%~fD"
-                if /I "%%~V"=="21.0" set "HFS=%%~fD"
-                if /I "%%~V"=="22.0" set "HFS=%%~fD"
-            )
-        )
+        if exist "%%~fD\toolkit\include\SYS\SYS_Version.h" if exist "%%~fD\bin\Qt6Core.dll" set "HFS=%%~fD"
     )
 )
 if not defined HFS exit /b 1
 if not exist "%HFS%\bin\Qt6Core.dll" exit /b 1
 set "QTVERSION="
-for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "$v = [version](Get-Item -LiteralPath '%HFS%\bin\Qt6Core.dll').VersionInfo.FileVersion; '{0}.{1}.{2}' -f $v.Major,$v.Minor,$v.Build"`) do set "QTVERSION=%%V"
+for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "$v = [version](Get-Item -LiteralPath (Join-Path $env:HFS 'bin\Qt6Core.dll')).VersionInfo.FileVersion; '{0}.{1}.{2}' -f $v.Major,$v.Minor,$v.Build"`) do set "QTVERSION=%%V"
 if not defined QTVERSION exit /b 1
+if defined QT6_BASELINE if not exist "%QT6_BASELINE%\lib\Qt6Core.lib" exit /b 1
 set "QT=%QT6_BASELINE%"
 if not exist "%QT%\lib\Qt6Core.lib" if exist "%ROOT%\..\_ThirdParty\Qt\%QTVERSION%\msvc2022_64\lib\Qt6Core.lib" set "QT=%ROOT%\..\_ThirdParty\Qt\%QTVERSION%\msvc2022_64"
 if not exist "%QT%\lib\Qt6Core.lib" for /d %%Q in ("%ROOT%\..\_ThirdParty\Qt\%QTVERSION%\msvc*_64") do if exist "%%~fQ\lib\Qt6Core.lib" set "QT=%%~fQ"
@@ -26,15 +21,22 @@ set "VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Au
 
 if not exist "%VCVARS%" exit /b 1
 if not exist "%QT%\lib\Qt6Core.lib" exit /b 1
-if not exist "%HFS%\toolkit\include\UI\UI_Event.h" exit /b 1
+set "QTSDKVERSION="
+for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "$v = [version](Get-Item -LiteralPath (Join-Path $env:QT 'bin\Qt6Core.dll')).VersionInfo.FileVersion; '{0}.{1}.{2}' -f $v.Major,$v.Minor,$v.Build"`) do set "QTSDKVERSION=%%V"
+if /I not "%QTSDKVERSION%"=="%QTVERSION%" (
+    echo [ERROR] Qt SDK does not match the target Houdini Qt runtime.
+    exit /b 1
+)
 set "HMAJOR="
 for /f "tokens=3" %%V in ('findstr /b /c:"#define SYS_VERSION_MAJOR_INT " "%HFS%\toolkit\include\SYS\SYS_Version.h"') do set "HMAJOR=%%~V"
+if not defined HMAJOR exit /b 1
 set "CPPSTD=c++17"
 if %HMAJOR% GEQ 22 set "CPPSTD=c++20"
 call "%VCVARS%" >nul
+if errorlevel 1 exit /b 1
 if not exist "%ROOT%\build" mkdir "%ROOT%\build"
 
-cl /nologo /analyze /analyze:only ^
+cl /nologo /MD /analyze /analyze:only ^
    /analyze:log "%ROOT%\build\hook.nativecodeanalysis.xml" ^
    /W4 /EHsc /std:%CPPSTD% ^
    /Zc:__cplusplus /permissive- /utf-8 ^

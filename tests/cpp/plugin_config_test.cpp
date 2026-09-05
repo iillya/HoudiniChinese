@@ -1,23 +1,34 @@
 #include "../../source/plugin_config.h"
+#include "../../source/hotkey_settings.h"
 
 #include <QtCore/QFile>
 #include <QtCore/QSettings>
 #include <QtCore/QTemporaryDir>
+#include <QtTest/QTest>
+#include <QtWidgets/QApplication>
 
 #include <cassert>
 #include <iostream>
 
-int main() {
-    assert(HoudiniChineseConfig::isSupportedShortcut(
-        QKeySequence(Qt::Key_F3)));
-    assert(HoudiniChineseConfig::isSupportedShortcut(
-        QKeySequence(Qt::Key_F12)));
-    assert(!HoudiniChineseConfig::isSupportedShortcut(
-        QKeySequence(Qt::Key_F13)));
+int main(int argc, char **argv) {
+    QApplication application(argc, argv);
+    assert(HoudiniChineseConfig::isSupportedShortcut(QKeySequence(Qt::Key_F3)));
+    assert(
+        HoudiniChineseConfig::isSupportedShortcut(QKeySequence(Qt::Key_F12)));
+    assert(
+        !HoudiniChineseConfig::isSupportedShortcut(QKeySequence(Qt::Key_F13)));
     assert(HoudiniChineseConfig::isSupportedShortcut(
         QKeySequence(QStringLiteral("Ctrl+Shift+L"))));
     assert(HoudiniChineseConfig::isSupportedShortcut(
         QKeySequence(QStringLiteral("Shift+L"))));
+    assert(!HoudiniChineseConfig::isSupportedShortcut(
+        QKeySequence(QStringLiteral("Shift+~"))));
+    assert(HoudiniChineseConfig::isOneShotCaptureShortcut(
+        QKeyCombination(Qt::ShiftModifier, Qt::Key_QuoteLeft)));
+    assert(HoudiniChineseConfig::isOneShotCaptureShortcut(
+        QKeyCombination(Qt::ShiftModifier, Qt::Key_AsciiTilde)));
+    assert(!HoudiniChineseConfig::isOneShotCaptureShortcut(
+        QKeyCombination(Qt::ControlModifier, Qt::Key_QuoteLeft)));
     assert(!HoudiniChineseConfig::isSupportedShortcut(
         QKeySequence(QStringLiteral("Meta+L"))));
     assert(!HoudiniChineseConfig::isSupportedShortcut(
@@ -29,16 +40,6 @@ int main() {
     assert(!HoudiniChineseConfig::isSupportedShortcut(QKeySequence{}));
     assert(!HoudiniChineseConfig::isSupportedShortcut(
         QKeySequence(QStringLiteral("Ctrl+K, Ctrl+C"))));
-    const QKeySequence configured(QStringLiteral("Ctrl+Shift+L"));
-    assert(HoudiniChineseConfig::shouldActivateShortcut(
-        configured, configured[0], false, false));
-    assert(!HoudiniChineseConfig::shouldActivateShortcut(
-        configured, configured[0], false, true));
-    assert(!HoudiniChineseConfig::shouldActivateShortcut(
-        configured, configured[0], true, false));
-    assert(!HoudiniChineseConfig::shouldActivateShortcut(
-        configured, QKeyCombination(Qt::AltModifier, Qt::Key_L),
-        false, false));
 
     QTemporaryDir directory;
     assert(directory.isValid());
@@ -50,7 +51,6 @@ int main() {
         HoudiniChineseConfig::load(configPath, &error);
     assert(error.isEmpty());
     assert(values.toggleShortcut == QKeySequence(Qt::Key_F3));
-    assert(!values.captureEnabled);
     assert(QFile::exists(configPath));
 
     {
@@ -65,19 +65,18 @@ int main() {
     }
     values = HoudiniChineseConfig::load(configPath, &error);
     assert(error.isEmpty());
-    assert(values.toggleShortcut == QKeySequence(
-        QStringLiteral("Ctrl+Shift+L")));
-    assert(values.captureEnabled);
+    assert(values.toggleShortcut ==
+           QKeySequence(QStringLiteral("Ctrl+Shift+L")));
 
     assert(HoudiniChineseConfig::saveToggleShortcut(
         configPath, QKeySequence(QStringLiteral("Alt+F9")), &error));
     values = HoudiniChineseConfig::load(configPath, &error);
     assert(error.isEmpty());
     assert(values.toggleShortcut == QKeySequence(QStringLiteral("Alt+F9")));
-    assert(values.captureEnabled);
     {
         QSettings settings(configPath, QSettings::IniFormat);
         assert(!settings.contains(QStringLiteral("Legacy/unused")));
+        assert(!settings.contains(QStringLiteral("Capture/enabled")));
     }
 
     {
@@ -91,7 +90,58 @@ int main() {
     values = HoudiniChineseConfig::load(configPath, &error);
     assert(!error.isEmpty());
     assert(values.toggleShortcut == QKeySequence(Qt::Key_F3));
-    assert(!values.captureEnabled);
+
+    {
+        QFile malformed(configPath);
+        assert(malformed.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        malformed.write("[Plugin]\nversion=1\n[Hotkey]\nshortcut=Alt+F9\n[broken\n");
+    }
+    values = HoudiniChineseConfig::load(configPath, &error);
+    assert(!error.isEmpty());
+    assert(values.toggleShortcut == QKeySequence(Qt::Key_F3));
+    assert(QFile::remove(configPath));
+
+    QKeySequence current(Qt::Key_F8);
+    assert(HoudiniChineseConfig::saveToggleShortcut(configPath, current));
+    {
+        auto *dialog = new HoudiniChineseHotkeyDialog(nullptr, current, configPath);
+        auto *reset = dialog->findChild<QPushButton *>(QStringLiteral("hotkeyReset"));
+        assert(reset);
+        QTest::mouseClick(reset, Qt::LeftButton);
+        assert(current == QKeySequence(Qt::Key_F8));
+        dialog->close();
+        assert(HoudiniChineseConfig::load(configPath).toggleShortcut == current);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+    {
+        auto *dialog = new HoudiniChineseHotkeyDialog(nullptr, current, configPath);
+        auto *capture = dialog->findChild<QPushButton *>(QStringLiteral("hotkeyCapture"));
+        auto *save = dialog->findChild<QPushButton *>(QStringLiteral("hotkeyAccept"));
+        assert(capture && save);
+        QTest::mouseClick(capture, Qt::LeftButton);
+        assert(!save->isEnabled());
+        QTest::keyClick(capture, Qt::Key_QuoteLeft, Qt::ShiftModifier);
+        assert(!save->isEnabled()); // Reserved capture command cannot be reassigned.
+        QTest::keyClick(capture, Qt::Key_F9, Qt::AltModifier);
+        assert(save->isEnabled());
+        assert(current == QKeySequence(Qt::Key_F8)); // Pending until Save.
+        QTest::mouseClick(save, Qt::LeftButton);
+        assert(current == QKeySequence(QStringLiteral("Alt+F9")));
+        assert(HoudiniChineseConfig::load(configPath).toggleShortcut == current);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    }
+    {
+        const QString blockedPath = directory.filePath(QStringLiteral("directory.ini"));
+        assert(QDir().mkdir(blockedPath));
+        auto *dialog = new HoudiniChineseHotkeyDialog(nullptr, current, blockedPath);
+        auto *reset = dialog->findChild<QPushButton *>(QStringLiteral("hotkeyReset"));
+        auto *save = dialog->findChild<QPushButton *>(QStringLiteral("hotkeyAccept"));
+        QTest::mouseClick(reset, Qt::LeftButton);
+        QTest::mouseClick(save, Qt::LeftButton);
+        assert(current == QKeySequence(QStringLiteral("Alt+F9")));
+        assert(!dialog->findChild<QLabel *>(QStringLiteral("hotkeyError"))->text().isEmpty());
+        delete dialog;
+    }
 
     std::cout << "plugin_config_test: OK\n";
     return 0;
