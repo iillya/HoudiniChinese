@@ -76,6 +76,10 @@
 #include "native_control_capture.h"
 #include "editor_focus.h"
 #include "hook_retry_policy.h"
+#include "hook_registry.h"
+#include "hook_diagnostics.h"
+#include "import_hook.h"
+#include "module_scan_state.h"
 #include "shortcut_events.h"
 #include "native_dispatch_hook.h"
 #include "native_rtti.h"
@@ -113,6 +117,11 @@ namespace {
 // Release builds intentionally perform no file I/O. Keep failure annotations
 // at their call sites without evaluating their arguments or producing logs.
 #define hookLog(...) ((void)0)
+
+HoudiniChineseHooks::HookRegistry g_hookRegistry;
+std::atomic<bool> g_hookRegistryReady{false};
+#define HC_OBSERVE(Id) HoudiniChineseHooks::HookObservation hookObservation(\
+    g_hookRegistry, HoudiniChineseHooks::HookId::Id)
 
 // 英文原文 -> 中文 （精确匹配）
 std::unordered_map<std::string, std::string> g_translations;
@@ -556,19 +565,28 @@ QString displayTranslation(const QString &text) {
     // In normal release operation an untranslated string is returned unchanged,
     // so editor-stack and focus checks cannot affect the result. Only pay for
     // those checks on translation hits, or when development capture is active.
-    if (translated.isEmpty() && !captureEnabled)
+    if (translated.isEmpty() && !captureEnabled) {
+        HoudiniChineseHooks::noteTranslationOutcome(HoudiniChineseHooks::TranslationOutcome::LookupMiss);
         return {};
+    }
     if (!translationEnabled && !translated.isEmpty())
         return {};
     // UI_Text owns Houdini's editable parameter strings. They are user data,
     // not UI labels, so keep them verbatim in both focused and unfocused states.
-    if (!g_allowHoudiniUiText && isHoudiniEditorTextCall())
+    if (!g_allowHoudiniUiText && isHoudiniEditorTextCall()) {
+        HoudiniChineseHooks::noteTranslationOutcome(HoudiniChineseHooks::TranslationOutcome::Protected);
         return {};
+    }
     // This common boundary also covers Houdini's native RE/RV text renderer.
     // Exclude only text belonging to the currently focused editor; unrelated
     // labels must remain translated while the user is typing.
-    if (isFocusedEditValue(text))
+    if (isFocusedEditValue(text)) {
+        HoudiniChineseHooks::noteTranslationOutcome(HoudiniChineseHooks::TranslationOutcome::Protected);
         return {};
+    }
+    HoudiniChineseHooks::noteTranslationOutcome(translated.isEmpty()
+        ? HoudiniChineseHooks::TranslationOutcome::LookupMiss
+        : HoudiniChineseHooks::TranslationOutcome::Translated);
     if (translated.isEmpty())
         HoudiniChineseCapture::submit(menuText);
     return !translationEnabled || translated.isEmpty()
@@ -661,10 +679,14 @@ QString displayTranslationForDevice(QPaintDevice *dev, const QString &text) {
         qobject_cast<QApplication *>(QCoreApplication::instance());
     const bool guiThread = app && QThread::currentThread() == app->thread();
     QWidget *w = guiThread && dev ? dynamic_cast<QWidget *>(dev) : nullptr;
-    if (isEditableInputWidget(w))
+    if (isEditableInputWidget(w)) {
+        HoudiniChineseHooks::noteTranslationOutcome(HoudiniChineseHooks::TranslationOutcome::Protected);
         return {};
-    if (w && g_editorFocus.active() && w == g_editorFocus.widget())
+    }
+    if (w && g_editorFocus.active() && w == g_editorFocus.widget()) {
+        HoudiniChineseHooks::noteTranslationOutcome(HoudiniChineseHooks::TranslationOutcome::Protected);
         return {}; // 画笔设备就是当前焦点输入控件 → 画的必是该输入框内容
+    }
     return displayTranslation(text);
 }
 
@@ -767,6 +789,7 @@ qreal cjkPadF(const QFontMetricsF *fm) {
 }
 
 int hookedFontHAdv(const QFontMetrics *fm, const QString &text, int len) {
+    HC_OBSERVE(hookedFontHAdv);
     QString t = text;
     QString tr = measureText(text);
     if (!tr.isEmpty())
@@ -779,6 +802,7 @@ int hookedFontHAdv(const QFontMetrics *fm, const QString &text, int len) {
 }
 void *hookedFontBRect(const QFontMetrics *fm, QRect *result,
                       const QString &text) {
+    HC_OBSERVE(hookedFontBRect);
     QString t = text;
     QString tr = measureText(text);
     if (!tr.isEmpty())
@@ -792,6 +816,7 @@ void *hookedFontBRect(const QFontMetrics *fm, QRect *result,
 void *hookedFontBRectRect(const QFontMetrics *fm, QRect *result, const QRect &r,
                           int flags, const QString &text, int tabstops,
                           int *tabarray) {
+    HC_OBSERVE(hookedFontBRectRect);
     QString t = text;
     QString tr = measureText(text);
     if (!tr.isEmpty())
@@ -805,6 +830,7 @@ void *hookedFontBRectRect(const QFontMetrics *fm, QRect *result, const QRect &r,
 void *hookedFontBRectXYWH(const QFontMetrics *fm, QRect *result, int x, int y,
                           int w, int h, int flags, const QString &text,
                           int tabstops, int *tabarray) {
+    HC_OBSERVE(hookedFontBRectXYWH);
     QString t = text;
     QString tr = measureText(text);
     if (!tr.isEmpty())
@@ -817,6 +843,7 @@ void *hookedFontBRectXYWH(const QFontMetrics *fm, QRect *result, int x, int y,
 }
 void *hookedFontSize(const QFontMetrics *fm, QSize *result, int flags,
                      const QString &text, int tabstops, int *tabarray) {
+    HC_OBSERVE(hookedFontSize);
     QString t = text;
     QString tr = measureText(text);
     if (!tr.isEmpty())
@@ -829,6 +856,7 @@ void *hookedFontSize(const QFontMetrics *fm, QSize *result, int flags,
 }
 void *hookedFontTBRect(const QFontMetrics *fm, QRect *result,
                        const QString &text) {
+    HC_OBSERVE(hookedFontTBRect);
     QString t = text;
     QString tr = measureText(text);
     if (!tr.isEmpty())
@@ -842,6 +870,7 @@ void *hookedFontTBRect(const QFontMetrics *fm, QRect *result,
 void *hookedFontElide(const QFontMetrics *fm, QString *result,
                       const QString &text, Qt::TextElideMode mode, int width,
                       int flags) {
+    HC_OBSERVE(hookedFontElide);
     QString t = text;
     QString tr = measureText(text);
     if (!tr.isEmpty())
@@ -854,6 +883,7 @@ void *hookedFontElide(const QFontMetrics *fm, QString *result,
 }
 
 qreal hookedFontFHAdv(const QFontMetricsF *fm, const QString &text, int len) {
+    HC_OBSERVE(hookedFontFHAdv);
     QString t = text;
     QString tr = measureText(text);
     if (!tr.isEmpty())
@@ -866,6 +896,7 @@ qreal hookedFontFHAdv(const QFontMetricsF *fm, const QString &text, int len) {
 }
 void *hookedFontFBRect(const QFontMetricsF *fm, QRectF *result,
                        const QString &text) {
+    HC_OBSERVE(hookedFontFBRect);
     QString t = text;
     QString tr = measureText(text);
     if (!tr.isEmpty())
@@ -879,6 +910,7 @@ void *hookedFontFBRect(const QFontMetricsF *fm, QRectF *result,
 void *hookedFontFBRectRect(const QFontMetricsF *fm, QRectF *result,
                            const QRectF &r, int flags, const QString &text,
                            int tabstops, int *tabarray) {
+    HC_OBSERVE(hookedFontFBRectRect);
     QString t = text;
     QString tr = measureText(text);
     if (!tr.isEmpty())
@@ -891,6 +923,7 @@ void *hookedFontFBRectRect(const QFontMetricsF *fm, QRectF *result,
 }
 void *hookedFontFSize(const QFontMetricsF *fm, QSizeF *result, int flags,
                       const QString &text, int tabstops, int *tabarray) {
+    HC_OBSERVE(hookedFontFSize);
     QString t = text;
     QString tr = measureText(text);
     if (!tr.isEmpty())
@@ -903,6 +936,7 @@ void *hookedFontFSize(const QFontMetricsF *fm, QSizeF *result, int flags,
 }
 void *hookedFontFTBRect(const QFontMetricsF *fm, QRectF *result,
                         const QString &text) {
+    HC_OBSERVE(hookedFontFTBRect);
     QString t = text;
     QString tr = measureText(text);
     if (!tr.isEmpty())
@@ -916,6 +950,7 @@ void *hookedFontFTBRect(const QFontMetricsF *fm, QRectF *result,
 void *hookedFontFElide(const QFontMetricsF *fm, QString *result,
                        const QString &text, Qt::TextElideMode mode, qreal width,
                        int flags) {
+    HC_OBSERVE(hookedFontFElide);
     QString t = text;
     QString tr = measureText(text);
     if (!tr.isEmpty())
@@ -966,6 +1001,7 @@ void hookedStyleDrawItemText(const QStyle *self, QPainter *painter,
                              const QRect &rect, int flags,
                              const QPalette &palette, bool enabled,
                              const QString &text, QPalette::ColorRole role) {
+    HC_OBSERVE(hookedStyleDrawItemText);
     QString translated;
     {
         ScopedAllowHoudiniUiText allowUiText;
@@ -994,6 +1030,7 @@ void hookedQTextLayoutDraw(const QTextLayout *self, QPainter *painter,
                            const QPointF &pos,
                            const QList<QTextLayout::FormatRange> &selections,
                            const QRectF &clip) {
+    HC_OBSERVE(hookedQTextLayoutDraw);
     if (!self || !painter || !g_qtextLayoutDraw)
         return;
     // Selection ranges use offsets in the source string. Translating a selected
@@ -1028,46 +1065,54 @@ void hookedQTextLayoutDraw(const QTextLayout *self, QPainter *painter,
 }
 
 void hookedDrawPoint(QPainter *p, const QPoint &pt, const QString &text) {
+    HC_OBSERVE(hookedDrawPoint);
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
     const QString display = t.isEmpty() ? text : t;
     g_drawPoint(p, pt, display);
 }
 void hookedDrawPointF(QPainter *p, const QPointF &pt, const QString &text) {
+    HC_OBSERVE(hookedDrawPointF);
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
     const QString display = t.isEmpty() ? text : t;
     g_drawPointF(p, pt, display);
 }
 void hookedDrawPointF2(QPainter *p, const QPointF &pt, const QString &text,
                        int flags, int just) {
+    HC_OBSERVE(hookedDrawPointF2);
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
     const QString display = t.isEmpty() ? text : t;
     g_drawPointF2(p, pt, display, flags, just);
 }
 void hookedDrawRect(QPainter *p, const QRect &r, int flags, const QString &text,
                     QRect *br) {
+    HC_OBSERVE(hookedDrawRect);
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
     const QString display = t.isEmpty() ? text : t;
     g_drawRect(p, r, flags, display, br);
 }
 void hookedDrawRectFOption(QPainter *p, const QRectF &r, const QString &text,
                            const QTextOption &opt) {
+    HC_OBSERVE(hookedDrawRectFOption);
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
     const QString display = t.isEmpty() ? text : t;
     g_drawRectFOption(p, r, display, opt);
 }
 void hookedDrawRectFAlign(QPainter *p, const QRectF &r, int flags,
                           const QString &text, QRectF *br) {
+    HC_OBSERVE(hookedDrawRectFAlign);
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
     const QString display = t.isEmpty() ? text : t;
     g_drawRectFAlign(p, r, flags, display, br);
 }
 void hookedDrawXY(QPainter *p, int x, int y, const QString &text) {
+    HC_OBSERVE(hookedDrawXY);
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
     const QString display = t.isEmpty() ? text : t;
     g_drawXY(p, x, y, display);
 }
 void hookedDrawXYWH(QPainter *p, int x, int y, int w, int h, int flags,
                     const QString &text, QRect *br) {
+    HC_OBSERVE(hookedDrawXYWH);
     QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
     const QString display = t.isEmpty() ? text : t;
     g_drawXYWH(p, x, y, w, h, flags, display, br);
@@ -1089,6 +1134,7 @@ void hookedGraphicsSimpleTextPaint(QGraphicsSimpleTextItem *self,
                                    QPainter *painter,
                                    const QStyleOptionGraphicsItem *option,
                                    QWidget *widget) {
+    HC_OBSERVE(hookedGraphicsSimpleTextPaint);
     if (!self || !painter || !g_graphicsSimpleTextPaint) {
         if (g_graphicsSimpleTextPaint)
             g_graphicsSimpleTextPaint(self, painter, option, widget);
@@ -1115,6 +1161,7 @@ void hookedGraphicsSimpleTextPaint(QGraphicsSimpleTextItem *self,
 void hookedGraphicsTextPaint(QGraphicsTextItem *self, QPainter *painter,
                              const QStyleOptionGraphicsItem *option,
                              QWidget *widget) {
+    HC_OBSERVE(hookedGraphicsTextPaint);
     if (!self || !painter || !g_graphicsTextPaint) {
         if (g_graphicsTextPaint)
             g_graphicsTextPaint(self, painter, option, widget);
@@ -1143,6 +1190,7 @@ DrawStaticTextPF g_drawStaticTextPF = nullptr;
 
 void hookedDrawStaticText(QPainter *p, const QPointF &pos,
                           const QStaticText &st) {
+    HC_OBSERVE(hookedDrawStaticText);
     if (!p || !g_drawStaticTextPF) {
         if (g_drawStaticTextPF)
             g_drawStaticTextPF(p, pos, st);
@@ -1184,97 +1232,16 @@ std::vector<HMODULE> loadedModules() {
     }
 }
 
+bool g_importScanSucceeded = true;
 bool replaceImportInModule(HMODULE module, size_t &patchedSlotCount,
                            void *original, void *replacement) {
-    if (!module || !original || !replacement)
-        return false;
-    HMODULE heldModule = nullptr;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-                            reinterpret_cast<LPCWSTR>(module), &heldModule) ||
-        !heldModule) {
-        return false;
-    }
-    struct ModuleReference final {
-        HMODULE value;
-        ~ModuleReference() {
-            if (value)
-                FreeLibrary(value);
-        }
-    } moduleReference{heldModule};
-
-    MODULEINFO moduleInfo{};
-    if (!GetModuleInformation(GetCurrentProcess(), module, &moduleInfo,
-                              sizeof(moduleInfo)) ||
-        moduleInfo.SizeOfImage < sizeof(IMAGE_DOS_HEADER)) {
-        return false;
-    }
-    auto *base = reinterpret_cast<unsigned char *>(module);
-    const size_t imageSize = moduleInfo.SizeOfImage;
-    const auto rangeIsValid = [imageSize](size_t offset, size_t length) {
-        return offset <= imageSize && length <= imageSize - offset;
-    };
-    auto *dos = reinterpret_cast<IMAGE_DOS_HEADER *>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0 ||
-        !rangeIsValid(static_cast<size_t>(dos->e_lfanew),
-                      sizeof(IMAGE_NT_HEADERS))) {
-        return false;
-    }
-    auto *nt = reinterpret_cast<IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE ||
-        nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_IMPORT)
-        return false;
-    const IMAGE_DATA_DIRECTORY importDirectory =
-        nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-    const size_t importRva = importDirectory.VirtualAddress;
-    if (!importRva ||
-        !rangeIsValid(importRva, sizeof(IMAGE_IMPORT_DESCRIPTOR))) {
-        return false;
-    }
-    bool replaced = false;
-    auto *descriptors =
-        reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR *>(base + importRva);
-    const size_t availableDescriptors =
-        (std::min)(static_cast<size_t>(importDirectory.Size),
-                   imageSize - importRva) /
-        sizeof(IMAGE_IMPORT_DESCRIPTOR);
-    for (size_t descriptorIndex = 0; descriptorIndex < availableDescriptors;
-         ++descriptorIndex) {
-        const IMAGE_IMPORT_DESCRIPTOR &descriptor =
-            descriptors[descriptorIndex];
-        if (!descriptor.Name)
-            break;
-        const size_t thunkRva = descriptor.FirstThunk;
-        if (!thunkRva || !rangeIsValid(thunkRva, sizeof(IMAGE_THUNK_DATA)))
-            continue;
-        auto *thunks = reinterpret_cast<IMAGE_THUNK_DATA *>(base + thunkRva);
-        const size_t availableThunks =
-            (imageSize - thunkRva) / sizeof(IMAGE_THUNK_DATA);
-        for (size_t thunkIndex = 0; thunkIndex < availableThunks;
-             ++thunkIndex) {
-            IMAGE_THUNK_DATA *thunk = &thunks[thunkIndex];
-            if (!thunk->u1.Function)
-                break;
-            auto **slot = reinterpret_cast<void **>(&thunk->u1.Function);
-            if (*slot != original)
-                continue;
-            DWORD oldProtection = 0;
-            if (!VirtualProtect(slot, sizeof(void *), PAGE_READWRITE,
-                                &oldProtection)) {
-                continue;
-            }
-            void *observed = InterlockedCompareExchangePointer(
-                reinterpret_cast<PVOID volatile *>(slot), replacement,
-                original);
-            DWORD ignored = 0;
-            VirtualProtect(slot, sizeof(void *), oldProtection, &ignored);
-            if (observed != original)
-                continue;
-            FlushInstructionCache(GetCurrentProcess(), slot, sizeof(void *));
-            ++patchedSlotCount;
-            replaced = true;
-        }
-    }
-    return replaced;
+    const auto result = HoudiniChineseImports::patchModule(module, original, replacement);
+    patchedSlotCount += result.patched;
+    if (!result.complete())
+        g_importScanSucceeded = false;
+    g_hookRegistry.importResult(original, reinterpret_cast<std::uintptr_t>(module),
+                                result.patched + result.alreadyPatched, result.error);
+    return result.patched != 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -1458,6 +1425,7 @@ bool installStyleItemTextHook() {
         return observed == reinterpret_cast<void *>(&hookedStyleDrawItemText);
     FlushInstructionCache(GetCurrentProcess(), slot, sizeof(void *));
     ++g_hookSlotCount;
+    g_hookRegistry.record(HoudiniChineseHooks::HookId::hookedStyleDrawItemText).virtualPatched = true;
     lastPatchedTable = vtable;
     lastPatchedSlot = drawItemTextSlot;
     hookLog("StyleItemTextHook: vtable patched class=%s slot=%zu original=%p",
@@ -1487,19 +1455,39 @@ class DetourTransactionGuard {
 
 template <typename Function>
 bool attachInlineHook(Function &original, Function replacement) {
+    const void *target = reinterpret_cast<void *>(original);
+    struct OriginalGuard {
+        Function &value;
+        bool installed = false;
+        ~OriginalGuard() { if (!installed) value = nullptr; }
+    } originalGuard{original};
     if (!isExecutableAddress(reinterpret_cast<void *>(original))) {
+        g_hookRegistry.inlineResult(target, false, ERROR_INVALID_ADDRESS);
         original = nullptr;
         return false;
     }
     DetourTransactionGuard transactionGuard;
     if (!g_inlineHookRetries.begin(reinterpret_cast<void *>(original), GetTickCount64())) {
+        if (g_inlineHookRetries.attempts(target) >= HoudiniChineseHooks::RetryPolicy::kMaxAttempts)
+            g_hookRegistry.retryLimited(target);
         original = nullptr;
         return false;
     }
 
+    g_hookRegistry.beginInline(target);
+    DWORD installError = ERROR_SUCCESS;
     std::vector<HANDLE> threads;
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    struct ThreadHandles {
+        std::vector<HANDLE> &threads;
+        HANDLE &snapshot;
+        ~ThreadHandles() {
+            for (HANDLE thread : threads) CloseHandle(thread);
+            if (snapshot != INVALID_HANDLE_VALUE) CloseHandle(snapshot);
+        }
+    } handles{threads, snapshot};
     bool ready = snapshot != INVALID_HANDLE_VALUE;
+    if (!ready) installError = GetLastError();
     THREADENTRY32 entry{};
     entry.dwSize = sizeof(entry);
     if (ready && Thread32First(snapshot, &entry)) {
@@ -1512,38 +1500,61 @@ bool attachInlineHook(Function &original, Function replacement) {
                                THREAD_SET_CONTEXT | THREAD_QUERY_INFORMATION,
                            FALSE, entry.th32ThreadID);
             if (thread) {
-                threads.push_back(thread);
+                try { threads.push_back(thread); }
+                catch (...) { CloseHandle(thread); throw; }
             } else if (GetLastError() != ERROR_INVALID_PARAMETER) {
                 // A vanished thread can be skipped. A live/inaccessible thread
                 // cannot: its instruction pointer would escape Detours' fixup.
+                installError = GetLastError();
                 ready = false;
             }
         } while (Thread32Next(snapshot, &entry));
+        const DWORD enumerationError = GetLastError();
+        if (enumerationError != ERROR_NO_MORE_FILES) {
+            installError = enumerationError;
+            ready = false;
+        }
     } else {
+        installError = GetLastError();
         ready = false;
     }
-    if (snapshot != INVALID_HANDLE_VALUE)
+    if (snapshot != INVALID_HANDLE_VALUE) {
         CloseHandle(snapshot);
+        snapshot = INVALID_HANDLE_VALUE;
+    }
 
     bool installed = false;
-    if (ready && DetourTransactionBegin() == NO_ERROR) {
-        ready = DetourUpdateThread(GetCurrentThread()) == NO_ERROR;
-        for (HANDLE thread : threads) {
-            if (DetourUpdateThread(thread) != NO_ERROR) {
-                DWORD exitCode = STILL_ACTIVE;
-                if (!GetExitCodeThread(thread, &exitCode) || exitCode == STILL_ACTIVE)
-                    ready = false;
+    if (ready) {
+        installError = DetourTransactionBegin();
+        if (installError == NO_ERROR) {
+            installError = DetourUpdateThread(GetCurrentThread());
+            ready = installError == NO_ERROR;
+            for (HANDLE thread : threads) {
+                const LONG error = DetourUpdateThread(thread);
+                if (error != NO_ERROR) {
+                    DWORD exitCode = STILL_ACTIVE;
+                    if (!GetExitCodeThread(thread, &exitCode) || exitCode == STILL_ACTIVE) {
+                        ready = false;
+                        installError = error;
+                    }
+                }
+            }
+            if (ready) {
+                installError = DetourAttach(reinterpret_cast<PVOID *>(&original),
+                                            reinterpret_cast<PVOID>(replacement));
+                ready = installError == NO_ERROR;
+            }
+            if (ready) {
+                installError = DetourTransactionCommit();
+                installed = installError == NO_ERROR;
+            } else {
+                DetourTransactionAbort();
             }
         }
-        if (ready && DetourAttach(reinterpret_cast<PVOID *>(&original),
-                                  reinterpret_cast<PVOID>(replacement)) == NO_ERROR) {
-            installed = DetourTransactionCommit() == NO_ERROR;
-        } else {
-            DetourTransactionAbort();
-        }
     }
-    for (HANDLE thread : threads)
-        CloseHandle(thread);
+    originalGuard.installed = installed;
+    g_hookRegistry.inlineResult(target, installed,
+        installed ? ERROR_SUCCESS : (installError ? installError : ERROR_GEN_FAILURE));
     if (!installed)
         original = nullptr;
     return installed;
@@ -1587,6 +1598,7 @@ bool resolveAndAttachImportedHook(HMODULE module, const char *symbol,
     const NativeDispatchImport entry{reinterpret_cast<void *>(target),
                                      reinterpret_cast<void *>(replacement)};
     g_nativeDispatchImports.push_back(entry);
+    g_hookRegistry.registerImport(target);
     original = target; // Publish before any importer can call the replacement.
     for (HMODULE importer : loadedModules()) {
         if (importer != g_moduleHandle)
@@ -1614,12 +1626,18 @@ bool resolveAndAttachNativeVirtualHook(HMODULE module, const char *symbol,
     // virtual and imported entry points usable when no trampoline can be made.
     const auto target = reinterpret_cast<Function>(GetProcAddress(module, symbol));
     auto **table = reinterpret_cast<void **>(GetProcAddress(module, vtableSymbol));
-    if (!HoudiniChineseDispatch::patchVtable(table, target, replacement,
-                                            original, g_hookSlotCount))
+    // Allocate bookkeeping before publishing the vtable replacement.
+    // An allocation failure must not leave imports permanently unregistered.
+    g_nativeDispatchImports.reserve(g_nativeDispatchImports.size() + 1);
+    const bool virtualInstalled = HoudiniChineseDispatch::patchVtable(
+        table, target, replacement, original, g_hookSlotCount);
+    g_hookRegistry.virtualResult(target, virtualInstalled);
+    if (!virtualInstalled)
         return false;
     const NativeDispatchImport entry{reinterpret_cast<void *>(target),
                                      reinterpret_cast<void *>(replacement)};
     g_nativeDispatchImports.push_back(entry);
+    g_hookRegistry.registerImport(target);
     for (HMODULE importer : loadedModules()) {
         if (importer != g_moduleHandle)
             replaceImportInModule(importer, g_hookSlotCount, entry.target,
@@ -1971,6 +1989,7 @@ bool shouldAllowNativeLookText(void *look) {
 
 void hookedUILookDraw(void *look, void *render, int x, int y, int width,
                       int height, void *data) {
+    HC_OBSERVE(hookedUILookDraw);
     recordVisibleNativePointer(look, g_collectVisibleUIFeels,
                                g_visibleUILookCount, g_visibleUILooks);
     if (!g_uiLookDraw)
@@ -1984,6 +2003,7 @@ void hookedUILookDraw(void *look, void *render, int x, int y, int width,
 }
 
 void hookedUIFeelRenderMe(void *feel, void *render, int x, int y) {
+    HC_OBSERVE(hookedUIFeelRenderMe);
     recordVisibleNativePointer(feel, g_collectVisibleUIFeels,
                                g_visibleUIFeelCount, g_visibleUIFeels);
     g_uiFeelRenderMe(feel, render, x, y);
@@ -2101,6 +2121,7 @@ bool installNativeControlTraversalHook() {
 void hookedSITreeDoRenderNode(void *tree, void *render, void *paintState,
                               void *styleOption, void *node, int a, int b,
                               int c, int d, int e, int f) {
+    HC_OBSERVE(hookedSITreeDoRenderNode);
     recordVisibleNativePointer(node, g_collectVisibleSITreeNodes,
                                g_visibleSITreeNodeCount, g_visibleSITreeNodes);
 
@@ -2167,6 +2188,7 @@ bool g_uiHelpFeelGetTextHookInstalled = false;
 
 UT_StringHolder *hookedUIHelpFeelGetText(void *self, UT_StringHolder *result,
                                          UI_DeviceEvent *event) {
+    HC_OBSERVE(hookedUIHelpFeelGetText);
     if (!g_uiHelpFeelGetText || !result)
         return result;
     UT_StringHolder *returned = g_uiHelpFeelGetText(self, result, event);
@@ -2349,6 +2371,7 @@ bool installMenuButtons() {
 }
 
 qreal __fastcall hookedQuickFontAdvance(const void *self, const QString &text) {
+    HC_OBSERVE(hookedQuickFontAdvance);
     if (!g_quickFontAdvance)
         return 0.0;
     const QString translated = measureQuickText(text);
@@ -2357,6 +2380,7 @@ qreal __fastcall hookedQuickFontAdvance(const void *self, const QString &text) {
 
 void *__fastcall hookedQuickFontBoundingRect(const void *self, QRectF *result,
                                              const QString &text) {
+    HC_OBSERVE(hookedQuickFontBoundingRect);
     if (!g_quickFontBoundingRect)
         return result;
     const QString translated = measureQuickText(text);
@@ -2367,6 +2391,7 @@ void *__fastcall hookedQuickFontBoundingRect(const void *self, QRectF *result,
 void *__fastcall hookedQuickFontTightBoundingRect(const void *self,
                                                   QRectF *result,
                                                   const QString &text) {
+    HC_OBSERVE(hookedQuickFontTightBoundingRect);
     if (!g_quickFontTightBoundingRect)
         return result;
     const QString translated = measureQuickText(text);
@@ -2378,6 +2403,7 @@ void *__fastcall hookedQuickFontElidedText(const void *self, QString *result,
                                            const QString &text,
                                            Qt::TextElideMode mode, qreal width,
                                            int flags) {
+    HC_OBSERVE(hookedQuickFontElidedText);
     if (!g_quickFontElidedText)
         return result;
     const QString translated = measureQuickText(text);
@@ -2438,6 +2464,7 @@ qreal translatedQuickTextImplicitWidth(QQuickItem *item, qreal sourceWidth) {
 }
 
 void __fastcall hookedQuickItemSetImplicitWidth(QQuickItem *self, qreal width) {
+    HC_OBSERVE(hookedQuickItemSetImplicitWidth);
     if (g_quickItemSetImplicitWidth) {
         g_quickItemSetImplicitWidth(
             self, translatedQuickTextImplicitWidth(self, width));
@@ -2446,6 +2473,7 @@ void __fastcall hookedQuickItemSetImplicitWidth(QQuickItem *self, qreal width) {
 
 void __fastcall hookedQuickItemSetImplicitSize(QQuickItem *self, qreal width,
                                                qreal height) {
+    HC_OBSERVE(hookedQuickItemSetImplicitSize);
     if (g_quickItemSetImplicitSize) {
         g_quickItemSetImplicitSize(
             self, translatedQuickTextImplicitWidth(self, width), height);
@@ -2644,6 +2672,7 @@ bool isQuickDisplayTextCall() noexcept {
 }
 
 void __fastcall hookedQQuickTextUpdateLayout(void *self) {
+    HC_OBSERVE(hookedQQuickTextUpdateLayout);
     if (!g_quickTextUpdateLayout)
         return;
     ScopedQuickDisplayText scope;
@@ -2652,6 +2681,7 @@ void __fastcall hookedQQuickTextUpdateLayout(void *self) {
 
 void *__fastcall hookedQQuickTextUpdatePaintNode(void *self, void *oldNode,
                                                  void *updateData) {
+    HC_OBSERVE(hookedQQuickTextUpdatePaintNode);
     if (!g_quickTextUpdatePaintNode)
         return nullptr;
     ScopedQuickDisplayText scope;
@@ -2689,10 +2719,13 @@ QString displayQuickSceneGraphTranslation(const QString &text) {
     // graph strings are misses and should not pay for owner classification on
     // every frame. During an explicit scan, misses are classified too.
     if (lookupTranslation(trimmed).isEmpty() && !captureEnabled) {
+        HoudiniChineseHooks::noteTranslationOutcome(HoudiniChineseHooks::TranslationOutcome::LookupMiss);
         return {};
     }
-    if (!isQuickDisplayTextCall())
+    if (!isQuickDisplayTextCall()) {
+        HoudiniChineseHooks::noteTranslationOutcome(HoudiniChineseHooks::TranslationOutcome::Protected);
         return {};
+    }
     return displayQuickLabelTranslation(text);
 }
 
@@ -2752,6 +2785,7 @@ void __fastcall hookedQSGInlineAddTextLayout(void *node, QPointF position,
                                              int selectionStart,
                                              int selectionCount, int lineStart,
                                              int lineCount) {
+    HC_OBSERVE(hookedQSGInlineAddTextLayout);
     if (!g_qsgInlineAddTextLayout)
         return;
 
@@ -2812,6 +2846,7 @@ void __fastcall hookedQSGInlineAddTextDocument(void *node, QPointF position,
                                                QTextDocument *document,
                                                int selectionStart,
                                                int selectionCount) {
+    HC_OBSERVE(hookedQSGInlineAddTextDocument);
     if (!g_qsgInlineAddTextDocument)
         return;
 
@@ -2886,6 +2921,7 @@ QString translateQuickRichText(const QString &source) {
 
 void __fastcall hookedQTextLayoutSetText(QTextLayout *self,
                                          const QString &source) {
+    HC_OBSERVE(hookedQTextLayoutSetText);
     if (!g_qtextLayoutSetText)
         return;
     if (!isQuickTextUpdateLayoutCall() || (source.contains(QLatin1Char('<')) &&
@@ -2905,6 +2941,7 @@ void __fastcall hookedQTextLayoutSetText(QTextLayout *self,
 
 void __fastcall hookedQTextDocumentSetHtml(QTextDocument *self,
                                            const QString &source) {
+    HC_OBSERVE(hookedQTextDocumentSetHtml);
     if (!g_qtextDocumentSetHtml)
         return;
     // QQuickText uses QTextDocument for Text.RichText, including Houdini's
@@ -2924,6 +2961,7 @@ void __fastcall hookedQTextDocumentSetHtml(QTextDocument *self,
 
 void __fastcall hookedQTextDocumentSetPlainText(QTextDocument *self,
                                                 const QString &source) {
+    HC_OBSERVE(hookedQTextDocumentSetPlainText);
     if (!g_qtextDocumentSetPlainText)
         return;
     if (!self || !isQuickTextObject(self->parent())) {
@@ -3049,14 +3087,17 @@ bool translatedNativeTextRange(void *self, const char *begin, const char *end,
         return false;
     const bool allowUiText =
         g_allowHoudiniUiText || shouldAllowNativeLookText(self);
-    if (!allowUiText)
+    if (!allowUiText) {
+        HoudiniChineseHooks::noteTranslationOutcome(HoudiniChineseHooks::TranslationOutcome::Protected);
         return false;
+    }
     return translatedUtf8TextRange(begin, end, true, result);
 }
 
 void hookedUITextPaintRange(void *self, QStylePainter *painter,
                             const QRect &rect, const char *begin,
                             const char *end) {
+    HC_OBSERVE(hookedUITextPaintRange);
     if (!g_uiTextPaintRange)
         return;
     NativeTranslatedTextRange translated;
@@ -3071,6 +3112,7 @@ void hookedUITextPaintRange(void *self, QStylePainter *painter,
 void hookedUITextRenderRange(void *self, void *render, const char *begin,
                              const char *end, int x, int y, int width,
                              int height) {
+    HC_OBSERVE(hookedUITextRenderRange);
     if (!g_uiTextRenderRange)
         return;
     NativeTranslatedTextRange translated;
@@ -3084,6 +3126,7 @@ void hookedUITextRenderRange(void *self, void *render, const char *begin,
 
 float hookedUITextStringWidth(const void *self, const char *begin,
                               const char *end, const void *transform) {
+    HC_OBSERVE(hookedUITextStringWidth);
     if (!g_uiTextStringWidth)
         return 0.0f;
     NativeTranslatedTextRange translated;
@@ -3128,6 +3171,7 @@ bool installUITextRangeHooks() {
 
 void hookedRERenderPutString(void *self, void *font, const char *begin,
                              const char *end, void *transform) {
+    HC_OBSERVE(hookedRERenderPutString);
     if (!g_reRenderPutString)
         return;
     NativeTranslatedTextRange translated;
@@ -3140,6 +3184,7 @@ void hookedRERenderPutString(void *self, void *font, const char *begin,
 }
 
 void hookedRERenderPutCString(void *self, const char *text) {
+    HC_OBSERVE(hookedRERenderPutCString);
     if (!g_reRenderPutCString)
         return;
     NativeTranslatedTextRange translated;
@@ -3149,6 +3194,7 @@ void hookedRERenderPutCString(void *self, const char *text) {
 }
 
 void hookedRERenderPutRange(void *self, const char *begin, const char *end) {
+    HC_OBSERVE(hookedRERenderPutRange);
     if (!g_reRenderPutRange)
         return;
     NativeTranslatedTextRange translated;
@@ -3161,6 +3207,7 @@ void hookedRERenderPutRange(void *self, const char *begin, const char *end) {
 
 float hookedREFontStringRefWidth(void *self, const UT_StringRef &text,
                                  const void *transform) {
+    HC_OBSERVE(hookedREFontStringRefWidth);
     if (!g_reFontStringRefWidth)
         return 0.0f;
     NativeTranslatedTextRange translated;
@@ -3174,6 +3221,7 @@ float hookedREFontStringRefWidth(void *self, const UT_StringRef &text,
 
 float hookedREFontStringWidth(void *self, const char *begin, const char *end,
                               const void *transform) {
+    HC_OBSERVE(hookedREFontStringWidth);
     if (!g_reFontStringWidth)
         return 0.0f;
     NativeTranslatedTextRange translated;
@@ -3224,6 +3272,7 @@ bool installRETextHooks() {
 
 void hookedUIHelpTipLookRender(void *self, void *render, int x, int y,
                                int width, int height, void *data) {
+    HC_OBSERVE(hookedUIHelpTipLookRender);
     if (!g_uiHelpTipLookRender)
         return;
     // UI_HelpTipLook overrides UI_Look::draw/render and paints its title,
@@ -3255,6 +3304,7 @@ void hookedBRHelpOpenTooltipWindow(const void *self, const char *url,
                                    int height, const char *title,
                                    const char *hotkeySymbol,
                                    const char *hotkeyText, bool useFixedFont) {
+    HC_OBSERVE(hookedBRHelpOpenTooltipWindow);
     if (!g_brHelpOpenTooltipWindow)
         return;
 
@@ -3282,6 +3332,7 @@ bool installBRHelpTooltipHook() {
     UITextPaintFn g_ui##Name##Paint = nullptr;                                 \
     void hookedUI##Name##Paint(void *self, QStylePainter *painter,             \
                                const QRect &rect, void *data) {                \
+        HC_OBSERVE(hookedUI##Name##Paint);                                    \
         if (!g_ui##Name##Paint)                                                \
             return;                                                            \
         ScopedAllowHoudiniUiText guard;                                        \
@@ -3301,6 +3352,7 @@ HC_DECLARE_NATIVE_TEXT_PAINT_HOOK(TableListHeader)
     UILookRenderFn g_ui##Name##Render = nullptr;                               \
     void hookedUI##Name##Render(void *self, void *render, int x, int y,        \
                                 int width, int height, void *data) {           \
+        HC_OBSERVE(hookedUI##Name##Render);                                   \
         if (!g_ui##Name##Render)                                               \
             return;                                                            \
         ScopedAllowHoudiniUiText guard;                                        \
@@ -3326,6 +3378,7 @@ HC_DECLARE_NATIVE_TEXT_RENDER_HOOK(Overlap)
 UILookRenderFn g_uiTextRender = nullptr;
 void hookedUITextRender(void *self, void *render, int x, int y, int width,
                         int height, void *data) {
+    HC_OBSERVE(hookedUITextRender);
     if (!g_uiTextRender)
         return;
     ScopedAllowHoudiniUiText guard;
@@ -3346,6 +3399,7 @@ void paintTranslatedUIText(void *self, QStylePainter *painter,
 
 void hookedUITextPaint(void *self, QStylePainter *painter, const QRect &rect,
                        void *data) {
+    HC_OBSERVE(hookedUITextPaint);
     if (!g_uiTextPaint)
         return;
     paintTranslatedUIText(self, painter, rect, data, g_uiTextPaint);
@@ -3353,11 +3407,13 @@ void hookedUITextPaint(void *self, QStylePainter *painter, const QRect &rect,
 
 void hookedUITableTextPaint(void *self, QStylePainter *painter,
                             const QRect &rect, void *data) {
+    HC_OBSERVE(hookedUITableTextPaint);
     paintTranslatedUIText(self, painter, rect, data, g_uiTableTextPaint);
 }
 
 void hookedUITableIconTextPaint(void *self, QStylePainter *painter,
                                 const QRect &rect, void *data) {
+    HC_OBSERVE(hookedUITableIconTextPaint);
     paintTranslatedUIText(self, painter, rect, data, g_uiTableIconTextPaint);
 }
 
@@ -3544,6 +3600,7 @@ bool g_nodeRenderSymbolsResolved = false;
 
 void hookedRVAddText(void *self, const char *text, void *font, float a, float b,
                      float c, void *color, float d) {
+    HC_OBSERVE(hookedRVAddText);
     if (!g_rvAddText)
         return;
     const std::string tr = translateTextToUtf8(text);
@@ -3551,6 +3608,7 @@ void hookedRVAddText(void *self, const char *text, void *font, float a, float b,
 }
 void hookedRVAddText2(void *self, const char *text, void *font, float a,
                       float b, void *color, float d) {
+    HC_OBSERVE(hookedRVAddText2);
     if (!g_rvAddText2)
         return;
     const std::string tr = translateTextToUtf8(text);
@@ -3558,6 +3616,7 @@ void hookedRVAddText2(void *self, const char *text, void *font, float a,
 }
 void hookedRVRender(void *render, void *font, const char *text, float a,
                     float b, float c, void *color, float d, void *rect) {
+    HC_OBSERVE(hookedRVRender);
     if (!g_rvRender)
         return;
     const std::string tr = translateTextToUtf8(text);
@@ -3649,6 +3708,7 @@ std::string translateTextRangeToUtf8(const char *begin, const char *end) {
 
 void hookedCVText(void *self, int x, int y, bool invert, const char *text,
                   void *color, double *scale, void *bounds) {
+    HC_OBSERVE(hookedCVText);
     if (!g_cvText)
         return;
     const std::string translated = translateTextToUtf8(text);
@@ -3660,6 +3720,7 @@ void hookedCVTextInBox(void *self, const void *rect, bool invert,
                        bool singleLine, const char *text, bool clip,
                        int horizontal, int vertical, void *color, double *scale,
                        void *bounds) {
+    HC_OBSERVE(hookedCVTextInBox);
     if (!g_cvTextInBox)
         return;
     const std::string translated = translateTextToUtf8(text);
@@ -3671,6 +3732,7 @@ void hookedCVTextInBox(void *self, const void *rect, bool invert,
 void hookedCVTextWrappedInBox(void *self, const void *rect, int horizontal,
                               int vertical, const char *text, void *color,
                               double *scale, void *bounds) {
+    HC_OBSERVE(hookedCVTextWrappedInBox);
     if (!g_cvTextWrappedInBox)
         return;
     const std::string translated = translateTextToUtf8(text);
@@ -3683,6 +3745,7 @@ void hookedCVFloatTextMultiLine(void *self, double x, double y, double z,
                                 int vertical, const char *begin,
                                 const char *end, double size, void *color,
                                 double *scale, void *bounds) {
+    HC_OBSERVE(hookedCVFloatTextMultiLine);
     if (!g_cvFloatTextMultiLine)
         return;
     const std::string translated = translateTextRangeToUtf8(begin, end);
@@ -3697,6 +3760,7 @@ void hookedCVFloatTextWrappedInBox(void *self, const void *rect, int vertical,
                                    const char *begin, const char *end,
                                    double size, void *color, double *scale,
                                    void *bounds) {
+    HC_OBSERVE(hookedCVFloatTextWrappedInBox);
     if (!g_cvFloatTextWrappedInBox)
         return;
     const std::string translated = translateTextRangeToUtf8(begin, end);
@@ -3931,7 +3995,7 @@ bool installQtQuickImplicitSizeHooks() {
     return g_quickImplicitSizeHooksInstalled;
 }
 
-std::unordered_set<HMODULE> g_scannedImportModules;
+HoudiniChineseHooks::ModuleScanState g_moduleScanState;
 
 void patchKnownImportsInModule(HMODULE module) {
     if (!module || module == g_moduleHandle)
@@ -3994,24 +4058,66 @@ void patchKnownImportsInModule(HMODULE module) {
           reinterpret_cast<void *>(&hookedFontFElide));
 }
 
+bool moduleScanKey(HMODULE module, HoudiniChineseHooks::ModuleKey &key) {
+    HMODULE held = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                            reinterpret_cast<LPCWSTR>(module), &held))
+        return false;
+    struct Reference { HMODULE module; ~Reference() { FreeLibrary(module); } } reference{held};
+    MODULEINFO info{};
+    if (!GetModuleInformation(GetCurrentProcess(), held, &info, sizeof(info)) ||
+        info.SizeOfImage < sizeof(IMAGE_DOS_HEADER))
+        return false;
+    const auto *base = reinterpret_cast<const unsigned char *>(held);
+    const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0 ||
+        static_cast<std::size_t>(dos->e_lfanew) > info.SizeOfImage ||
+        sizeof(IMAGE_NT_HEADERS) > info.SizeOfImage - static_cast<std::size_t>(dos->e_lfanew))
+        return false;
+    const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE)
+        return false;
+    key = {reinterpret_cast<std::uintptr_t>(held), info.SizeOfImage,
+           nt->FileHeader.TimeDateStamp};
+    return true;
+}
+
+void patchNewImportModules();
 void rememberCurrentImportModules() {
-    for (HMODULE module : loadedModules())
-        g_scannedImportModules.insert(module);
+    // Take and patch a fresh snapshot. Merely remembering modules here could
+    // skip DLLs loaded between installation and the startup bookkeeping pass.
+    patchNewImportModules();
 }
 
 void patchNewImportModules() {
     const std::vector<HMODULE> modules = loadedModules();
-    const std::unordered_set<HMODULE> current(modules.begin(), modules.end());
-    for (auto iterator = g_scannedImportModules.begin();
-         iterator != g_scannedImportModules.end();) {
-        if (current.find(*iterator) == current.end())
-            iterator = g_scannedImportModules.erase(iterator);
-        else
-            ++iterator;
-    }
+    if (modules.empty()) // Enumeration failure is not an unload notification.
+        return;
+    std::vector<HoudiniChineseHooks::ModuleKey> keys;
+    keys.reserve(modules.size());
     for (HMODULE module : modules) {
-        if (g_scannedImportModules.insert(module).second)
-            patchKnownImportsInModule(module);
+        HoudiniChineseHooks::ModuleKey key;
+        if (!moduleScanKey(module, key))
+            return; // Retry a coherent snapshot later, keeping current state.
+        keys.push_back(key);
+    }
+    g_moduleScanState.reconcile(keys);
+    g_hookRegistry.forgetAbsentImporters([&keys](std::uintptr_t base) {
+        return std::any_of(keys.begin(), keys.end(), [base](const auto &key) {
+            return key.base == base;
+        });
+    });
+    const auto now = GetTickCount64();
+    for (const auto &key : keys) {
+        HMODULE module = reinterpret_cast<HMODULE>(key.base);
+        if (module == g_moduleHandle ||
+            !g_moduleScanState.needsScan(key, g_hookRegistry.generation(), now))
+            continue;
+        g_importScanSucceeded = true;
+        try { patchKnownImportsInModule(module); }
+        catch (...) { g_importScanSucceeded = false; }
+        g_moduleScanState.recordResult(key, g_hookRegistry.generation(),
+                                       g_importScanSucceeded, now);
     }
 }
 
@@ -5431,31 +5537,51 @@ void loadDictionariesFromDir(const std::wstring &dir) {
 // One ordered, idempotent installation list serves startup and late modules.
 // Keep display, measurement and fallback entry points together so a later
 // cleanup cannot silently omit a hook from one of the lifecycle paths.
+std::array<const char *, 32> g_installerExceptions{};
+std::size_t g_installerExceptionCount = 0;
+
+void refreshHookTargets() {
+    for (const auto &spec : HoudiniChineseHooks::kHookSpecs) {
+        HMODULE module = GetModuleHandleW(spec.module);
+        const auto target = module ? GetProcAddress(module, spec.symbol) : nullptr;
+        g_hookRegistry.resolve(spec.id, reinterpret_cast<std::uintptr_t>(module),
+                                reinterpret_cast<std::uintptr_t>(target));
+    }
+}
+
 void installRuntimeHooks() {
-    installMenuButtons();
-    installNativeControlTraversalHook();
-    installNativeLookDrawHook();
-    installUITextRangeHooks();
-    installRETextHooks();
-    installSITreeTraversalHook();
-    installHooks();
-    installQTextLayoutDrawHook();
-    installStyleItemTextHook();
-    installUIHelpFeelGetTextHook();
-    installUIHelpTipLookRenderHook();
-    installBRHelpTooltipHook();
-    installFontMeasurementHooks();
-    installQtQuickFontMetricHooks();
-    installQtQuickImplicitSizeHooks();
-    installNodeTextHooks();
-    installStaticTextHooks();
-    installNodeRenderTextHooks();
-    installCVPaintBufferTextHooks();
-    installQtQuickLayoutInputHook();
-    installQtQuickTextLayoutHook();
-    installUITextPaintHook();
-    installUITableTextPaintHooks();
-    installNativeDirectTextLookHooks();
+    refreshHookTargets();
+    g_installerExceptionCount = 0;
+#define HC_INSTALL(Function) \
+    try { Function(); } catch (...) { \
+        if (g_installerExceptionCount < g_installerExceptions.size()) \
+            g_installerExceptions[g_installerExceptionCount++] = #Function; \
+    }
+    HC_INSTALL(installMenuButtons);
+    HC_INSTALL(installNativeControlTraversalHook);
+    HC_INSTALL(installNativeLookDrawHook);
+    HC_INSTALL(installUITextRangeHooks);
+    HC_INSTALL(installRETextHooks);
+    HC_INSTALL(installSITreeTraversalHook);
+    HC_INSTALL(installHooks);
+    HC_INSTALL(installQTextLayoutDrawHook);
+    HC_INSTALL(installStyleItemTextHook);
+    HC_INSTALL(installUIHelpFeelGetTextHook);
+    HC_INSTALL(installUIHelpTipLookRenderHook);
+    HC_INSTALL(installBRHelpTooltipHook);
+    HC_INSTALL(installFontMeasurementHooks);
+    HC_INSTALL(installQtQuickFontMetricHooks);
+    HC_INSTALL(installQtQuickImplicitSizeHooks);
+    HC_INSTALL(installNodeTextHooks);
+    HC_INSTALL(installStaticTextHooks);
+    HC_INSTALL(installNodeRenderTextHooks);
+    HC_INSTALL(installCVPaintBufferTextHooks);
+    HC_INSTALL(installQtQuickLayoutInputHook);
+    HC_INSTALL(installQtQuickTextLayoutHook);
+    HC_INSTALL(installUITextPaintHook);
+    HC_INSTALL(installUITableTextPaintHooks);
+    HC_INSTALL(installNativeDirectTextLookHooks);
+#undef HC_INSTALL
 }
 
 void runOnGuiThread(QApplication *app) {
@@ -5473,10 +5599,11 @@ void runOnGuiThread(QApplication *app) {
     installNativeShortcutEventFilter();
     installRuntimeHooks();
     rememberCurrentImportModules();
+    g_hookRegistryReady.store(true, std::memory_order_release);
     scheduleExistingQtQuickTextRefresh();
     installRefreshFilter();
 
-    // Phase 3: optional bounded fallback for late-loaded Houdini modules.
+    // Keep a bounded-rate incremental fallback for late-loaded modules.
     if (!HoudiniHookLifecycle::kEnableDeferredPolling) {
         hookLog("runOnGuiThread: deferred polling disabled");
         return;
@@ -5500,10 +5627,9 @@ void runOnGuiThread(QApplication *app) {
         timer->start();
         QTimer::singleShot(HoudiniHookLifecycle::kDeferredScanWindowMs, app,
                            [timer] {
-                               timer->stop();
-                               timer->deleteLater();
+                               timer->setInterval(HoudiniHookLifecycle::kSteadyScanIntervalMs);
                            });
-        hookLog("runOnGuiThread: rescan timer started (2s x 60s)");
+        hookLog("runOnGuiThread: incremental scans started (startup then steady rate)");
     }
 }
 
@@ -5572,6 +5698,41 @@ DWORD WINAPI worker(LPVOID) noexcept {
 }
 
 } // namespace
+
+// The caller enables observation, exercises its own UI, then requests a report.
+// TRUE means queued, not that the file has already been written. Metadata is
+// always serialized on the GUI thread; counters are cumulative and atomic.
+extern "C" __declspec(dllexport) void WINAPI
+HoudiniChineseEnableHookDiagnostics(BOOL enabled) noexcept {
+    g_hookRegistry.enableObservation(enabled != FALSE);
+}
+
+extern "C" __declspec(dllexport) BOOL WINAPI
+HoudiniChineseRequestHookReport(const wchar_t *path) noexcept {
+    try {
+        if (!path || !*path || !g_hookRegistryReady.load(std::memory_order_acquire))
+            return FALSE;
+        auto *app = QCoreApplication::instance();
+        if (!app)
+            return FALSE;
+        const QString destination = QString::fromWCharArray(path);
+        return QMetaObject::invokeMethod(app, [destination] {
+            try {
+                auto report = HoudiniChineseHooks::hookReport(g_hookRegistry);
+                report["dictionary_ready"] = g_dictionaryReady.load(std::memory_order_acquire);
+                report["translation_enabled"] = g_enabled.load(std::memory_order_acquire);
+                report["steady_scan_interval_ms"] = HoudiniHookLifecycle::kSteadyScanIntervalMs;
+                QJsonArray exceptions;
+                for (std::size_t i = 0; i < g_installerExceptionCount; ++i)
+                    exceptions.append(g_installerExceptions[i]);
+                report["installer_exceptions"] = exceptions;
+                HoudiniChineseHooks::writeHookReport(destination, report);
+            } catch (...) {
+                // An explicit diagnostic request must not end the host session.
+            }
+        }, Qt::QueuedConnection) ? TRUE : FALSE;
+    } catch (...) { return FALSE; }
+}
 
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {

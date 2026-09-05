@@ -130,7 +130,7 @@ class PackageAssetTests(unittest.TestCase):
         shared_start = source.index("void installRuntimeHooks()")
         startup_start = source.index("void runOnGuiThread(", shared_start)
         shared_installer = source[shared_start:startup_start]
-        self.assertIn("installCVPaintBufferTextHooks();", shared_installer)
+        self.assertIn("HC_INSTALL(installCVPaintBufferTextHooks);", shared_installer)
         deferred_start = source.index("QObject::connect(timer, &QTimer::timeout", startup_start)
         startup = source[startup_start:deferred_start]
         deferred = source[deferred_start:source.index("timer->start();", deferred_start)]

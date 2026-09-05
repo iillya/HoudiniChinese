@@ -85,14 +85,18 @@ class Pair final : public QObject {
             "QFrame#houdini_chinese_button_bar {"
             "background:#373737; border:none; margin:0px; padding:0px; }"
             "QFrame#houdini_chinese_button_bar QToolButton {"
-            "background:#444444; color:#c8c8c8; border:1px solid #292929;"
-            "border-radius:4px; margin:0px; padding:0px 10px; }"
-            "QFrame#houdini_chinese_button_bar QToolButton:checked {"
-            "background:#4a4f59; border-color:#606773; }"
+            "background:#444444; color:#85bdff; border:1px solid #292929;"
+            "border-radius:6px; margin:0px; padding:0px 10px; }"
+            "QFrame#houdini_chinese_button_bar QToolButton#houdini_chinese_language_button:enabled {"
+            "color:#ffffff; }"
             "QFrame#houdini_chinese_button_bar QToolButton:hover {"
-            "background:#535353; border-color:#737373; color:#eeeeee; }"
+            "background:#535353; border-color:#737373; }"
+            "QFrame#houdini_chinese_button_bar QToolButton:checked {"
+            "background:#35649a; border-color:#91c4ff; }"
+            "QFrame#houdini_chinese_button_bar QToolButton:checked:hover {"
+            "background:#4075ae; border-color:#b4d8ff; }"
             "QFrame#houdini_chinese_button_bar QToolButton:pressed {"
-            "background:#303030; border-color:#777777; color:#eeeeee; }"
+            "background:#303747; border-color:#606c89; }"
             "QFrame#houdini_chinese_button_bar QToolButton:disabled {"
             "background:#3b3b3b; border-color:#303030; color:#808080; }"));
         auto *layout = new QHBoxLayout(container_);
@@ -222,13 +226,7 @@ class Pair final : public QObject {
             const QSignalBlocker blocker(button);
             button->setChecked(enabled_ && available_);
             button->setEnabled(available_);
-            button->setToolTip(available_
-                ? QStringLiteral("当前：%1\n左键切换中英文（%2）\n右键设置快捷键")
-                    .arg(enabled_ ? QStringLiteral("中文") : QStringLiteral("英文"), shortcut_)
-                : QStringLiteral("中文词典未就绪"));
         }
-        if (auto *button = buttons_[1].data())
-            button->setToolTip(QStringLiteral("打开作者的 Bilibili 主页"));
     }
 };
 

@@ -11,9 +11,11 @@ constexpr int kApplicationWaitAttempts = 300;
 constexpr int kApplicationWaitIntervalMs = 100;
 constexpr int kDeferredScanIntervalMs = 2000;
 constexpr int kDeferredScanWindowMs = 60000;
+constexpr int kSteadyScanIntervalMs = 15000;
 
 // Houdini loads libRV and some Qt Quick consumers after the main UI appears.
-// Keep a bounded rescan for the first minute; all installers are idempotent.
+// Scan promptly during startup, then at a lower rate for the entire session.
+// Only new modules, new registrations and failed import scans are repatched.
 constexpr bool kEnableDeferredPolling = true;
 
 } // namespace HoudiniHookLifecycle

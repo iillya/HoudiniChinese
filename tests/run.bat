@@ -175,6 +175,15 @@ if errorlevel 1 exit /b 1
 call "%ROOT%\tests\native_dispatch.bat"
 if errorlevel 1 exit /b 1
 
+call "%ROOT%\tests\module_scan.bat"
+if errorlevel 1 exit /b 1
+call "%ROOT%\tests\hook_registry.bat"
+if errorlevel 1 exit /b 1
+call "%ROOT%\tests\import_hooks.bat"
+if errorlevel 1 exit /b 1
+call "%ROOT%\tests\diagnostics.bat"
+if errorlevel 1 exit /b 1
+
 python -m unittest discover -s "%ROOT%\tests\python" -p "test_*.py"
 if errorlevel 1 exit /b 1
 
