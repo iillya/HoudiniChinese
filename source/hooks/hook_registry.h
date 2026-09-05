@@ -356,6 +356,14 @@ class HookRegistry final {
     bool observing() const noexcept {
         return observing_.load(std::memory_order_acquire);
     }
+    void noteNesting(HookId parent, HookId child) noexcept {
+        nesting_[index(parent) * kHookCount + index(child)].fetch_add(
+            1, std::memory_order_relaxed);
+    }
+    std::uint64_t nestingCount(HookId parent, HookId child) const noexcept {
+        return nesting_[index(parent) * kHookCount + index(child)].load(
+            std::memory_order_relaxed);
+    }
     void resolve(HookId id, std::uintptr_t module, std::uintptr_t target) {
         HookRecord &entry = record(id);
         entry.modulePresent = module != 0;
@@ -434,27 +442,50 @@ class HookRegistry final {
   private:
     static std::size_t index(HookId id) noexcept { return static_cast<std::size_t>(id); }
     std::array<HookRecord, kHookCount> records_{};
+    // Bounded diagnostic-only call edges; no text, allocation or stack unwind.
+    std::array<std::atomic<std::uint64_t>, kHookCount * kHookCount> nesting_{};
     std::uint64_t generation_ = 0;
     std::atomic<bool> observing_{false};
 };
 
 inline thread_local HookCounters *activeHookCounters = nullptr;
+inline thread_local HookRegistry *activeHookRegistry = nullptr;
+inline thread_local HookId activeHookId{};
 
 class HookObservation final {
   public:
     HookObservation(HookRegistry &registry, HookId id) noexcept
         : previous_(activeHookCounters), enabled_(registry.observing()) {
+        if (enabled_ || previous_) {
+            previousRegistry_ = activeHookRegistry;
+            previousId_ = activeHookId;
+        }
         if (enabled_) {
+            if (previous_ && previousRegistry_ == &registry)
+                registry.noteNesting(previousId_, id);
+            activeHookRegistry = &registry;
+            activeHookId = id;
             activeHookCounters = &registry.record(id).counters;
             activeHookCounters->calls.fetch_add(1, std::memory_order_relaxed);
-        } else if (previous_) activeHookCounters = nullptr;
+        } else if (previous_) {
+            activeHookCounters = nullptr;
+            activeHookRegistry = nullptr;
+        }
     }
-    ~HookObservation() { if (enabled_ || previous_) activeHookCounters = previous_; }
+    ~HookObservation() {
+        if (enabled_ || previous_) {
+            activeHookCounters = previous_;
+            activeHookRegistry = previousRegistry_;
+            activeHookId = previousId_;
+        }
+    }
     HookObservation(const HookObservation &) = delete;
     HookObservation &operator=(const HookObservation &) = delete;
 
   private:
     HookCounters *previous_;
+    HookRegistry *previousRegistry_ = nullptr;
+    HookId previousId_{};
     bool enabled_;
 };
 

@@ -151,7 +151,7 @@ void exerciseEnglishWidthRestore() {
             assert(qAbs(label->implicitWidth() - englishWidth) < 0.1);
             assert(qAbs(container->implicitWidth() - englishWidth - 20) < 0.1);
             assert(label->property("text").toString() == text);
-            assert(g_translatedQuickSizeItems.isEmpty());
+            assert(g_translatedQuickSizeItems.contains(label));
         }
     }
     // Do not overwrite application-owned explicit width while repairing the
@@ -169,6 +169,48 @@ void exerciseEnglishWidthRestore() {
     reflowTranslatedQuickSizes(); // Destroyed labels are harmless.
     assert(g_translatedQuickSizeItems.isEmpty());
     std::cout << "English width restore: actual QML layout, bound container, repeated toggles, font/text changes and destroyed labels passed\n";
+
+    // MatchText-style rich label: change language on the SAME page, without
+    // recreating the component, changing tabs or manually forcing its layout.
+    QQmlComponent rich(&engine);
+    rich.setData(R"(
+        import QtQuick
+        Item {
+            width: label.implicitWidth
+            height: 40
+            Text {
+                id: label
+                objectName: "richToggleLabel"
+                anchors.fill: parent
+                text: "Oblique"
+                textFormat: Text.RichText
+                wrapMode: Text.Wrap
+                verticalAlignment: Text.AlignVCenter
+                font.pixelSize: 18
+            }
+        }
+    )", QUrl());
+    g_enabled.store(true);
+    std::unique_ptr<QObject> richRoot(rich.create());
+    assert(richRoot);
+    auto *richLabel = richRoot->findChild<QQuickItem *>(QStringLiteral("richToggleLabel"));
+    auto *document = richLabel->findChild<QTextDocument *>();
+    assert(document);
+    for (bool enabled : {false, true, false, true, false}) {
+        g_enabled.store(enabled);
+        refreshLanguageDisplay();
+        QCoreApplication::processEvents();
+        assert(document->toPlainText() == (enabled ? QStringLiteral("倾斜") : QStringLiteral("Oblique")));
+        assert(richLabel->property("text").toString() == QStringLiteral("Oblique"));
+        assert(richLabel->property("lineCount").toInt() == 1);
+        assert(richLabel->property("contentHeight").toReal() <= richLabel->height());
+        assert(g_translatedQuickSizeItems.contains(richLabel));
+    }
+    richRoot.reset();
+    reflowTranslatedQuickSizes(true);
+    assert(g_translatedQuickSizeItems.isEmpty());
+    std::cout << "Same-page rich labels: repeated language switches preserve one line and restore document/layout without page navigation\n";
+
 }
 void nativeEditableDraw(QGraphicsTextItem *item, QPainter *,
                         const QStyleOptionGraphicsItem *, QWidget *) {
@@ -386,6 +428,17 @@ int main(int argc, char **argv) {
     assert(HoudiniChineseTextContext::current.role == TextRole::Unknown);
     assert(displayTranslationForDevice(&label, english) == chinese);
     g_editorFocus.set(nullptr);
+    // Shared forwarding keeps the owner's protection until the original draw
+    // returns, including nested overloads that paint through another device.
+    {
+        TextScope inputOwner(TextRole::UserValue);
+        drawDisplayText(&painter, english, [&](const QString &display) {
+            assert(display == english);
+            assert(HoudiniChineseTextContext::current.role == TextRole::UserValue);
+            assert(displayTranslationForDevice(&label, english).isEmpty());
+        });
+    }
+    assert(HoudiniChineseTextContext::current.role == TextRole::Unknown);
     std::cout << "owner policy: same-text labels, rendering thread, nested protection and read-only values passed\n";
 
     g_enabled.store(false);

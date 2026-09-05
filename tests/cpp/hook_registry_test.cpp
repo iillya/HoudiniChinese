@@ -139,6 +139,7 @@ void observationAttribution() {
     renderNested(registry);
     assert(outer.calls == 2 && outer.translated == 2 && outer.protectedText == 1);
     assert(inner.calls == 2 && inner.lookupMisses == 1);
+    assert(registry.nestingCount(outerId, innerId) == 2);
 
     // A disabled nested scope must not attribute its outcome to an enabled
     // caller. This also exercises a diagnostic stop during an existing call.
@@ -155,6 +156,8 @@ void observationAttribution() {
     }
     assert(outer.calls == 3 && outer.translated == 3 && outer.lookupMisses == 0);
     assert(inner.calls == 2 && inner.lookupMisses == 1);
+    assert(registry.nestingCount(outerId, innerId) == 2);
+    assert(activeHookRegistry == nullptr);
 }
 
 void parallelObservation() {
@@ -190,6 +193,7 @@ void parallelObservation() {
     assert(outer.protectedText == expected && outer.lookupMisses == 0);
     assert(inner.calls == expected && inner.lookupMisses == expected);
     assert(inner.translated == 0 && inner.protectedText == 0);
+    assert(registry.nestingCount(outerId, innerId) == expected);
 }
 } // namespace
 

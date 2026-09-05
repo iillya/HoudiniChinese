@@ -689,6 +689,16 @@ QString displayTranslationForDevice(QPaintDevice *device, const QString &text) {
     return displayTranslation(text);
 }
 
+// Keep owner protection alive while the host forwards into another paint
+// overload. Resolve the device once and share source/translation lifetimes;
+// every ABI adapter below only forwards its own geometry arguments.
+template <typename Draw>
+void drawDisplayText(QPainter *painter, const QString &source, Draw &&draw) {
+    TextScope scope(textRoleForDevice(painter ? painter->device() : nullptr));
+    const QString translated = displayTranslation(source);
+    std::forward<Draw>(draw)(translated.isEmpty() ? source : translated);
+}
+
 // Font-metric hooks measure the translated display string without modifying
 // the source. One CJK glyph of padding prevents labels touching their edge.
 using FmHAdv = int(__cdecl *)(const QFontMetrics *, const QString &, int);
@@ -1013,8 +1023,7 @@ void hookedStyleDrawItemText(const QStyle *self, QPainter *painter,
         // QStyle is a shared paint sink, not proof that its caller is a label.
         // Keep explicit widget/owner roles and the fallback for unknown owners.
         ScopedAllowHoudiniUiText allowUiText(TextRole::Unknown);
-        translated = displayTranslationForDevice(
-            painter ? painter->device() : nullptr, text);
+        translated = displayTranslation(text);
     }
 
     StyleDrawItemText original = g_styleDrawItemTextVtableOriginal
@@ -1050,7 +1059,7 @@ void hookedQTextLayoutDraw(const QTextLayout *self, QPainter *painter,
     }
 
     const QString source = self->text();
-    const QString translated = displayTranslationForDevice(painter->device(), source);
+    const QString translated = displayTranslation(source);
     if (translated.isEmpty()) {
         g_qtextLayoutDraw(self, painter, pos, selections, clip);
         return;
@@ -1062,64 +1071,56 @@ void hookedQTextLayoutDraw(const QTextLayout *self, QPainter *painter,
 
 void hookedDrawPoint(QPainter *p, const QPoint &pt, const QString &text) {
     HC_OBSERVE(hookedDrawPoint);
-    TextScope paintScope(textRoleForDevice(p ? p->device() : nullptr));
-    QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
-    const QString display = t.isEmpty() ? text : t;
-    g_drawPoint(p, pt, display);
+    drawDisplayText(p, text, [&](const QString &display) {
+        g_drawPoint(p, pt, display);
+    });
 }
 void hookedDrawPointF(QPainter *p, const QPointF &pt, const QString &text) {
     HC_OBSERVE(hookedDrawPointF);
-    TextScope paintScope(textRoleForDevice(p ? p->device() : nullptr));
-    QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
-    const QString display = t.isEmpty() ? text : t;
-    g_drawPointF(p, pt, display);
+    drawDisplayText(p, text, [&](const QString &display) {
+        g_drawPointF(p, pt, display);
+    });
 }
 void hookedDrawPointF2(QPainter *p, const QPointF &pt, const QString &text,
                        int flags, int just) {
     HC_OBSERVE(hookedDrawPointF2);
-    TextScope paintScope(textRoleForDevice(p ? p->device() : nullptr));
-    QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
-    const QString display = t.isEmpty() ? text : t;
-    g_drawPointF2(p, pt, display, flags, just);
+    drawDisplayText(p, text, [&](const QString &display) {
+        g_drawPointF2(p, pt, display, flags, just);
+    });
 }
 void hookedDrawRect(QPainter *p, const QRect &r, int flags, const QString &text,
                     QRect *br) {
     HC_OBSERVE(hookedDrawRect);
-    TextScope paintScope(textRoleForDevice(p ? p->device() : nullptr));
-    QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
-    const QString display = t.isEmpty() ? text : t;
-    g_drawRect(p, r, flags, display, br);
+    drawDisplayText(p, text, [&](const QString &display) {
+        g_drawRect(p, r, flags, display, br);
+    });
 }
 void hookedDrawRectFOption(QPainter *p, const QRectF &r, const QString &text,
                            const QTextOption &opt) {
     HC_OBSERVE(hookedDrawRectFOption);
-    TextScope paintScope(textRoleForDevice(p ? p->device() : nullptr));
-    QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
-    const QString display = t.isEmpty() ? text : t;
-    g_drawRectFOption(p, r, display, opt);
+    drawDisplayText(p, text, [&](const QString &display) {
+        g_drawRectFOption(p, r, display, opt);
+    });
 }
 void hookedDrawRectFAlign(QPainter *p, const QRectF &r, int flags,
                           const QString &text, QRectF *br) {
     HC_OBSERVE(hookedDrawRectFAlign);
-    TextScope paintScope(textRoleForDevice(p ? p->device() : nullptr));
-    QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
-    const QString display = t.isEmpty() ? text : t;
-    g_drawRectFAlign(p, r, flags, display, br);
+    drawDisplayText(p, text, [&](const QString &display) {
+        g_drawRectFAlign(p, r, flags, display, br);
+    });
 }
 void hookedDrawXY(QPainter *p, int x, int y, const QString &text) {
     HC_OBSERVE(hookedDrawXY);
-    TextScope paintScope(textRoleForDevice(p ? p->device() : nullptr));
-    QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
-    const QString display = t.isEmpty() ? text : t;
-    g_drawXY(p, x, y, display);
+    drawDisplayText(p, text, [&](const QString &display) {
+        g_drawXY(p, x, y, display);
+    });
 }
 void hookedDrawXYWH(QPainter *p, int x, int y, int w, int h, int flags,
                     const QString &text, QRect *br) {
     HC_OBSERVE(hookedDrawXYWH);
-    TextScope paintScope(textRoleForDevice(p ? p->device() : nullptr));
-    QString t = displayTranslationForDevice(p ? p->device() : nullptr, text);
-    const QString display = t.isEmpty() ? text : t;
-    g_drawXYWH(p, x, y, w, h, flags, display, br);
+    drawDisplayText(p, text, [&](const QString &display) {
+        g_drawXYWH(p, x, y, w, h, flags, display, br);
+    });
 }
 
 // Network editor labels may paint through QGraphics text items instead of the
@@ -2510,6 +2511,21 @@ bool quickTextDocumentAlreadyTranslated(const QQuickItem *item,
 // available space can change while Chinese is active.
 QHash<QQuickItem *, QPointer<QQuickItem>> g_translatedQuickSizeItems;
 
+void reflowQuickDisplayLabel(QQuickItem *item) {
+    if (!item || !isQuickTextObject(item))
+        return;
+    const QPointer<QQuickItem> safeItem(item);
+    const auto children = item->children();
+    for (QObject *child : children) {
+        if (auto *document = qobject_cast<QTextDocument *>(child)) {
+            document->setHtml(item->property("text").toString());
+            break;
+        }
+    }
+    if (safeItem)
+        QMetaObject::invokeMethod(safeItem, "forceLayout", Qt::DirectConnection);
+}
+
 void rememberTranslatedQuickSize(QQuickItem *item) {
     if (g_translatedQuickSizeItems.value(item) == item)
         return;
@@ -2523,28 +2539,40 @@ void rememberTranslatedQuickSize(QQuickItem *item) {
     g_translatedQuickSizeItems.insert(item, QPointer<QQuickItem>(item));
 }
 
-void reflowTranslatedQuickSizes() {
+void reflowTranslatedQuickSizes(bool settled = false) {
     auto *app = QCoreApplication::instance();
     if (!app || QThread::currentThread() != app->thread())
         return;
-    // A layout can publish sizes and add entries synchronously. Iterate a
-    // snapshot and release the old inventory first when returning to English.
+    // Keep weak owners across BOTH phases and both languages. Releasing them
+    // on the first English pass leaves the deferred pass with no text items,
+    // and a later Chinese toggle cannot rebuild their rich documents either.
+    for (auto it = g_translatedQuickSizeItems.begin();
+         it != g_translatedQuickSizeItems.end();) {
+        if (it.value().isNull()) it = g_translatedQuickSizeItems.erase(it);
+        else ++it;
+    }
     const auto items = g_translatedQuickSizeItems.values();
-    if (!g_enabled.load(std::memory_order_acquire))
-        g_translatedQuickSizeItems.clear();
     for (const auto &item : items) {
-        if (item && isQuickTextObject(item)) {
-            // forceLayout alone reuses the rich-text document. Rebuild that
-            // display-only document from the unchanged QML source as well.
-            const auto children = item->children();
-            for (QObject *child : children) {
-                if (auto *document = qobject_cast<QTextDocument *>(child)) {
-                    document->setHtml(item->property("text").toString());
-                    break;
-                }
-            }
-            QMetaObject::invokeMethod(item, "forceLayout", Qt::DirectConnection);
-        }
+        if (item) reflowQuickDisplayLabel(item);
+    }
+    if (!settled) return;
+    for (const auto &item : items) {
+        if (!item) continue;
+        // Width bindings/Row/Loader positioning must settle before the text
+        // commits wrap and vertical alignment at its final rectangle.
+        QList<QPointer<QQuickItem>> ancestors;
+        for (auto *parent = item->parentItem(); parent && ancestors.size() < 64;
+             parent = parent->parentItem())
+            ancestors.append(parent);
+        for (auto it = ancestors.crbegin(); it != ancestors.crend(); ++it)
+            if (*it) (*it)->ensurePolished();
+        if (!item) continue;
+        item->ensurePolished();
+        if (!item) continue;
+        QMetaObject::invokeMethod(item, "forceLayout", Qt::DirectConnection);
+        if (!item) continue;
+        item->update();
+        if (auto *window = item->window()) window->requestUpdate();
     }
 }
 
@@ -5557,37 +5585,35 @@ void invalidateWidgetLayoutSizes(QApplication *app) {
     }
 }
 
-void refreshLanguageDisplay() {
-    auto *app = qobject_cast<QApplication *>(QCoreApplication::instance());
-    if (!app) {
-        forceMainWindowRepaint();
-        return;
-    }
+// Both phases use the same ordering: font invalidation, display layout,
+// native layout, then button alignment and repaint. Only the first phase
+// traverses size caches; the deferred phase settles the host's queued layout.
+void refreshLanguageLayoutPass(QApplication *app, bool invalidateSizes) {
     QEvent fontChange(QEvent::ApplicationFontChange);
     QCoreApplication::sendEvent(app, &fontChange);
-    invalidateWidgetLayoutSizes(app);
-    invalidateNativeLayoutSizes();
+    if (invalidateSizes) {
+        invalidateWidgetLayoutSizes(app);
+        invalidateNativeLayoutSizes();
+    }
     invalidateQtQuickTextLayouts();
-    reflowTranslatedQuickSizes();
+    reflowTranslatedQuickSizes(!invalidateSizes);
     relayoutAllHoudiniWindows();
     requestNodeInfoViewUpdates();
     redrawAllHoudiniWindows();
     if (g_menuButtons)
         g_menuButtons->followLayoutChange();
     forceMainWindowRepaint();
+}
 
-    QTimer::singleShot(0, app, [] {
-        QEvent settledFontChange(QEvent::ApplicationFontChange);
-        QCoreApplication::sendEvent(QCoreApplication::instance(),
-                                    &settledFontChange);
-        invalidateQtQuickTextLayouts();
-        reflowTranslatedQuickSizes();
-        relayoutAllHoudiniWindows();
-        requestNodeInfoViewUpdates();
-        redrawAllHoudiniWindows();
-        if (g_menuButtons)
-            g_menuButtons->followLayoutChange();
+void refreshLanguageDisplay() {
+    auto *app = qobject_cast<QApplication *>(QCoreApplication::instance());
+    if (!app) {
         forceMainWindowRepaint();
+        return;
+    }
+    refreshLanguageLayoutPass(app, true);
+    QTimer::singleShot(0, app, [app] {
+        refreshLanguageLayoutPass(app, false);
     });
 }
 

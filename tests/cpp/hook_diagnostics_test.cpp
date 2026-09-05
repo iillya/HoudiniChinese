@@ -37,6 +37,16 @@ int main(int argc, char **argv) {
     assert(get(report)["translated_calls"].toInteger() == 1);
     assert(get(report)["module"] == "libRE.dll");
     assert(get(report)["role"] == "draw");
+    {
+        HookObservation parent(registry, id);
+        HookObservation child(registry, HookId::hookedRVAddText);
+    }
+    report = hookReport(registry);
+    const auto edges = report["call_edges"].toArray();
+    assert(edges.size() == 1);
+    assert(edges[0].toObject()["parent"] == "hookedRERenderPutCString");
+    assert(edges[0].toObject()["child"] == "hookedRVAddText");
+    assert(edges[0].toObject()["calls"].toInteger() == 1);
     const auto native = feature(report, "native-re");
     assert(native["state"] == "partial");
     assert(native["unavailable_roles"].toArray().contains("measure"));

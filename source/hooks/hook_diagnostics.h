@@ -98,6 +98,21 @@ inline QJsonObject hookReport(const HookRegistry &registry) {
         "An unexercised scenario may have zero calls. Import fallback covers import callers only. "
         "Installed catalog entries do not prove compatible private ABI or full visual coverage.";
     result["hooks"] = hooks;
+    QJsonArray nesting;
+    for (const HookSpec &parent : kHookSpecs) {
+        for (const HookSpec &child : kHookSpecs) {
+            const auto count = registry.nestingCount(parent.id, child.id);
+            if (!count) continue;
+            QJsonObject edge;
+            edge["parent"] = names[static_cast<std::size_t>(parent.id)];
+            edge["child"] = names[static_cast<std::size_t>(child.id)];
+            edge["calls"] = static_cast<qint64>(count);
+            nesting.append(edge);
+        }
+    }
+    result["call_edges"] = nesting;
+    result["call_edges_note"] = "Same-thread nested hook observations only; "
+        "edges do not prove identical text, redundant hooks or asynchronous coverage.";
     return result;
 }
 
