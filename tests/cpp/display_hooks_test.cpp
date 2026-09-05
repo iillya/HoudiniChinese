@@ -215,6 +215,68 @@ void exerciseEnglishWidthRestore() {
     std::cout << "Same-page rich labels: repeated language switches preserve one line and restore document/layout without page navigation\n";
 
 }
+// A host callback may synchronously remove both the item being refreshed and
+// another item already queued for traversal. Keep the document alive so this
+// exercises our traversal lifetime, not deletion inside Qt's own setHtml().
+void exerciseQuickRefreshLifetime() {
+    QQmlEngine engine;
+    QQmlComponent component(&engine);
+    component.setData(R"(
+        import QtQuick
+        Item {
+            Text { objectName: "first"; text: "Oblique" }
+            Text { objectName: "pendingSibling"; text: "Oblique" }
+        }
+    )", QUrl());
+    g_enabled.store(false);
+    std::unique_ptr<QObject> root(component.create());
+    assert(root);
+    QPointer<QQuickItem> first = root->findChild<QQuickItem *>("first");
+    QPointer<QQuickItem> sibling = root->findChild<QQuickItem *>("pendingSibling");
+    assert(first && sibling);
+    auto *document = new QTextDocument(first);
+    bool callbackRan = false;
+    QObject::connect(document, &QTextDocument::contentsChanged, [&] {
+        if (callbackRan) return;
+        callbackRan = true;
+        document->setParent(nullptr);
+        delete first.data();
+        delete sibling.data();
+    });
+    g_enabled.store(true);
+    std::unordered_set<QQuickItem *> visited;
+    refreshQuickTextItemTree(qobject_cast<QQuickItem *>(root.get()), visited);
+    assert(callbackRan && !first && !sibling);
+    assert(visited.size() == 2); // Root and first; destroyed sibling is skipped.
+    delete document;
+    g_enabled.store(false);
+    std::cout << "QML refresh lifetime: current and queued sibling destroyed in host callback, traversal safely completed\n";
+}
+
+void exerciseTransactionExceptionCleanup() {
+    HANDLE wake = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    assert(wake);
+    std::thread worker([wake] { assert(WaitForSingleObject(wake, 5000) == WAIT_OBJECT_0); });
+    bool caught = false;
+    try {
+        PendingDetourTransaction transaction;
+        assert(transaction.begin() == NO_ERROR);
+        assert(DetourUpdateThread(worker.native_handle()) == NO_ERROR);
+        throw std::bad_alloc(); // Same unwind path as Detours' internal new.
+    } catch (const std::bad_alloc &) {
+        caught = true;
+    }
+    assert(caught);
+    SetEvent(wake);
+    assert(WaitForSingleObject(worker.native_handle(), 5000) == WAIT_OBJECT_0);
+    worker.join();
+    CloseHandle(wake);
+    PendingDetourTransaction next;
+    assert(next.begin() == NO_ERROR);
+    assert(next.commit() == NO_ERROR);
+    std::cout << "Detours exception cleanup: suspended thread resumed and next transaction accepted\n";
+}
+
 void nativeEditableDraw(QGraphicsTextItem *item, QPainter *,
                         const QStyleOptionGraphicsItem *, QWidget *) {
     editableDrawn = true;
@@ -305,6 +367,7 @@ void exerciseInlineExperiment() {
     std::cout << "Qt inline experiment: raw exports, layout pixels, elision, toggle and source preservation passed\n";
     exerciseQuickComboDisplay();
     exerciseEnglishWidthRestore();
+    exerciseQuickRefreshLifetime();
     {
         QTabBar tabs;
         tabs.setExpanding(false);
@@ -505,5 +568,6 @@ int main(int argc, char **argv) {
     NativeTranslatedTextRange range;
     assert(!translatedUtf8TextRange(unreadable, nullptr, true, range));
     std::cout << "display_hooks_test: passed (no hook installation)\n";
+    exerciseTransactionExceptionCleanup();
     exerciseInlineExperiment();
 }

@@ -397,26 +397,27 @@ bool loadTranslationsFromJson(const std::wstring &path,
                               bool *hasUsableTranslations = nullptr) {
     if (hasUsableTranslations)
         *hasUsableTranslations = false;
-    HANDLE file =
-        CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE)
-        return false;
-    LARGE_INTEGER size{};
-    if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 ||
-        size.QuadPart > 128LL * 1024 * 1024) {
-        CloseHandle(file);
-        return false;
+    std::string json;
+    {
+        HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                                  nullptr);
+        if (file == INVALID_HANDLE_VALUE)
+            return false;
+        struct CloseFile {
+            HANDLE value;
+            ~CloseFile() { CloseHandle(value); }
+        } held{file};
+        LARGE_INTEGER size{};
+        if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0 ||
+            size.QuadPart > 128LL * 1024 * 1024)
+            return false;
+        json.resize(static_cast<size_t>(size.QuadPart));
+        DWORD read = 0;
+        if (!ReadFile(file, json.data(), static_cast<DWORD>(json.size()),
+                      &read, nullptr) || read != json.size())
+            return false;
     }
-    std::string json(static_cast<size_t>(size.QuadPart), '\0');
-    DWORD read = 0;
-    const bool readOk =
-        ReadFile(file, json.data(), static_cast<DWORD>(json.size()), &read,
-                 nullptr) != FALSE &&
-        read == json.size();
-    CloseHandle(file);
-    if (!readOk)
-        return false;
 
     HoudiniChineseJson::DictionaryDocument parsed;
     if (!HoudiniChineseJson::parseDictionaryDocument(json, parsed))
@@ -571,8 +572,8 @@ QString displayTranslation(const QString &text) {
         return {};
     const QString translated = lookupTranslation(menuText);
     // In normal release operation an untranslated string is returned unchanged,
-    // so editor-stack and focus checks cannot affect the result. Only pay for
-    // those checks on translation hits, or when development capture is active.
+    // so editor-stack checks cannot affect the result. Only pay for that
+    // classification on translation hits, or when development capture is active.
     if (translated.isEmpty() && !captureEnabled) {
         HoudiniChineseHooks::noteTranslationOutcome(HoudiniChineseHooks::TranslationOutcome::LookupMiss);
         return {};
@@ -619,7 +620,7 @@ TextRole textRoleForDevice(QPaintDevice *device) {
         return TextRole::Unknown; // Never inspect QWidget on a render thread.
     // A shared native canvas is not an editor class. Only concrete Qt
     // editor types can assign UserValue here; native ownership is established
-    // from UI_Look RTTI. IME flags remain only in focus-value fallback tracking.
+    // from UI_Look RTTI. IME flags are used only by the capture inventory.
     return HoudiniChineseTextContext::widgetRole(
         device ? dynamic_cast<QWidget *>(device) : nullptr, false);
 }
@@ -1435,6 +1436,28 @@ class DetourTransactionGuard {
     }
 };
 
+// DetourAttach/DetourUpdateThread allocate internally and may throw. Always
+// abort an unfinished transaction before releasing thread handles or the lock.
+class PendingDetourTransaction final {
+  public:
+    LONG begin() {
+        const LONG error = DetourTransactionBegin();
+        active_ = error == NO_ERROR;
+        return error;
+    }
+    LONG commit() {
+        const LONG error = DetourTransactionCommit();
+        active_ = false; // Commit also aborts the transaction on reported failure.
+        return error;
+    }
+    ~PendingDetourTransaction() { if (active_) DetourTransactionAbort(); }
+    PendingDetourTransaction() = default;
+    PendingDetourTransaction(const PendingDetourTransaction &) = delete;
+    PendingDetourTransaction &operator=(const PendingDetourTransaction &) = delete;
+  private:
+    bool active_ = false;
+};
+
 template <typename Function>
 bool attachInlineHook(Function &original, Function replacement, bool lateAttempt = false) {
     const void *target = reinterpret_cast<void *>(original);
@@ -1515,7 +1538,8 @@ bool attachInlineHook(Function &original, Function replacement, bool lateAttempt
     bool installed = false;
     if (ready) {
         installStage = "transaction_begin";
-        installError = DetourTransactionBegin();
+        PendingDetourTransaction pending;
+        installError = pending.begin();
         if (installError == NO_ERROR) {
             installStage = "thread_suspend";
             installError = DetourUpdateThread(GetCurrentThread());
@@ -1549,10 +1573,8 @@ bool attachInlineHook(Function &original, Function replacement, bool lateAttempt
             }
             if (ready) {
                 installStage = "transaction_commit";
-                installError = DetourTransactionCommit();
+                installError = pending.commit();
                 installed = installError == NO_ERROR;
-            } else {
-                DetourTransactionAbort();
             }
         }
     }
@@ -2649,7 +2671,7 @@ void rebuildActiveHoudiniHelpTip() {
                 ui, "?displayHelpMsg@UI_HelpFeel@@IEAAXPEAVUI_Event@@@Z"));
         }
     }
-    if (!currentHelper || !*currentHelper || !locateEvent ||
+    if (!currentHelper || !locateEvent ||
         !removeActiveHelp || !displayHelpMsg) {
         return;
     }
@@ -2685,8 +2707,14 @@ void openHotkeyDialog() {
     // that the key release completing a newly recorded shortcut cannot also
     // reach the global language-toggle handler.
     g_hotkeyDialogOpen = true;
-    auto *dialog = new HoudiniChineseHotkeyDialog(
-        QApplication::activeWindow(), g_toggleShortcut, g_configPath);
+    HoudiniChineseHotkeyDialog *dialog = nullptr;
+    try {
+        dialog = new HoudiniChineseHotkeyDialog(
+            QApplication::activeWindow(), g_toggleShortcut, g_configPath);
+    } catch (...) {
+        g_hotkeyDialogOpen = false;
+        return; // A failed optional dialog must not escape the Qt callback.
+    }
     g_hotkeyDialog = dialog;
     QObject::connect(dialog, &QObject::destroyed, [] {
         g_hotkeyDialog = nullptr;
@@ -4873,10 +4901,10 @@ void collectQuickWindowTree(
 void refreshQuickTextItemTree(
     QQuickItem *item, std::unordered_set<QQuickItem *> &visitedQuickItems) {
     constexpr std::size_t kMaxQuickItems = 1000000;
-    std::vector<QQuickItem *> pending;
+    std::vector<QPointer<QQuickItem>> pending;
     pending.push_back(item);
     while (!pending.empty() && visitedQuickItems.size() < kMaxQuickItems) {
-        QQuickItem *current = pending.back();
+        const QPointer<QQuickItem> current = pending.back();
         pending.pop_back();
         if (!current || !visitedQuickItems.insert(current).second)
             continue;
@@ -4884,7 +4912,7 @@ void refreshQuickTextItemTree(
         if (isQuickTextObject(current)) {
             const QString source = current->property("text").toString();
             const QString translated = displayQuickLabelTranslation(source);
-            if (!translated.isEmpty()) {
+            if (current && !translated.isEmpty()) {
                 // Qt 6.8.3 QQuickText::ensureDoc() parents its rich-text
                 // document directly to the QQuickText. Re-submit the unchanged
                 // public source so the document hook rebuilds translated size.
@@ -4895,11 +4923,13 @@ void refreshQuickTextItemTree(
                         break;
                     }
                 }
+                if (!current) continue;
                 QMetaObject::invokeMethod(current, "forceLayout",
                                           Qt::DirectConnection);
             }
         }
 
+        if (!current) continue; // Layout/document callbacks can delete this item.
         const QList<QQuickItem *> children = current->childItems();
         for (auto iterator = children.crbegin(); iterator != children.crend();
              ++iterator) {
@@ -4926,12 +4956,14 @@ void scheduleExistingQtQuickTextRefresh() {
         invalidateQtQuickTextLayouts();
         std::unordered_set<QQuickItem *> visitedQuickItems;
         visitedQuickItems.reserve(8192);
-        const QWindowList windows = QGuiApplication::allWindows();
-        for (QWindow *window : windows) {
-            if (auto *quickWindow = qobject_cast<QQuickWindow *>(window)) {
+        QList<QPointer<QWindow>> windows;
+        for (auto *window : QGuiApplication::allWindows()) windows.append(window);
+        for (const auto &window : windows) {
+            if (auto *quickWindow = qobject_cast<QQuickWindow *>(window.data())) {
+                const QPointer<QQuickWindow> safeWindow(quickWindow);
                 refreshQuickTextItemTree(quickWindow->contentItem(),
                                          visitedQuickItems);
-                quickWindow->requestUpdate();
+                if (safeWindow) safeWindow->requestUpdate();
             }
         }
     });
@@ -5625,11 +5657,14 @@ void loadDictionariesFromDir(const std::wstring &dir) {
         FindFirstFileW((translationsDir + L"\\*_zh.json").c_str(), &data);
     std::vector<std::wstring> names;
     if (search != INVALID_HANDLE_VALUE) {
+        struct CloseSearch {
+            HANDLE value;
+            ~CloseSearch() { FindClose(value); }
+        } held{search};
         do {
             if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
                 names.emplace_back(data.cFileName);
         } while (FindNextFileW(search, &data));
-        FindClose(search);
     }
     const auto priority = [](const std::wstring &name) {
         if (_wcsicmp(name.c_str(), L"dictionary_rough_zh.json") == 0)
