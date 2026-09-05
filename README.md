@@ -3,7 +3,8 @@
 HoudiniChinese 是面向 Windows 版 Houdini Qt 6 x64 构建的
 纯显示层中文插件。它通过 Houdini 官方 Package 机制加载，不需要安装器，
 也不需要单独的中文启动器。仓库中的默认 Package 配置面向 Houdini 22.0，DLL 由源码构建生成；
-其他版本必须使用对应版本的 HDK 和 Qt SDK 单独构建，不能混用 DLL。
+加载器先识别宿主环境，再选择匹配 HDK API 和完整 Qt 版本的翻译引擎。
+目前发布和实测的引擎仍是 Houdini 22.0.368 / Qt 6.8.3；不将其他版本标为已支持。
 
 ## 使用方式
 
@@ -25,7 +26,9 @@ HoudiniChinese 是面向 Windows 版 Houdini Qt 6 x64 构建的
 Documents\houdiniX.Y\packages\
 |-- HoudiniChinese.json
 `-- HoudiniChinese\
-    |-- HoudiniChineseHook.dll
+    |-- HoudiniChineseHook.dll    （不依赖 Qt/HDK 的加载器）
+    |-- HoudiniChineseEngine-hdk22000368-qt6.8.3-x64.dll
+    |-- engine.json              （该包的构建信息）
     |-- HoudiniChinese.ini        （首次运行自动生成）
     |-- MainMenuCommon.xml
     `-- translations\
@@ -51,22 +54,25 @@ Documents\houdiniX.Y\packages\
 - Houdini 原生文字在绘制与测宽阶段翻译；文字虚函数优先挂接实现入口，
   若近地址空间不足导致挂接失败，则恢复虚函数表和导入表入口，保证材质树等
   已有显示路径仍可翻译。备用路径覆盖虚函数与跨 DLL 调用，不覆盖全部内部直接调用。
-- 启动时会核对编译时与运行时的 HDK API 及完整 Qt 版本；任一不一致时保持
-  英文且不安装 Hook。
+- 加载前检查实际 HDK API、Qt 各组件完整版本和引擎内嵌标识；引擎启动时再
+  校验编译与运行环境。匹配失败时不执行该引擎的代码，可查询具体原因。
 - 当前实测环境为 Houdini 22.0.368、Windows x64、Qt 6.8.3。
 
 ## 版本兼容性
 
 分版本构建脚本按安装内容发现 Windows x64 Qt 6 HDK，不维护人工版本白名单。
-当前运行实测仅为 Houdini 22.0.368 / Qt 6.8.3；其他日常构建和版本需要单独
-编译并验证显示、菜单按钮及快捷键，构建成功不等于运行兼容。Qt 5 构建不兼容。
+当前运行实测仅为 Houdini 22.0.368 / Qt 6.8.3。同一发布系列、同 HDK API 和
+完整 Qt 版本可以选中同一引擎，不强制为每个日常构建重编译，但仍需场景反馈。
+加载器能识别 Qt 5/6，当前没有发布 Qt 5 引擎；识别能力不等于旧版本运行支持。
 
 每个生成包的 `enable` 表达式只允许目标 `major.minor` 版本加载。即使同一
-版本系列的日常构建使用不同 HDK API 标识，DLL 内的 API 校验也会阻止 Hook。
+版本系列的日常构建使用不同 HDK API 标识，加载器也不会执行不匹配的引擎。
 HDK API 标识可能跨多个日常构建保持相同，不能等同于完整 Houdini 构建号；
-同 API、同 Qt 也不保证私有接口兼容，仍须逐个目标构建验证。
+同 API、同 Qt 也不保证私有接口兼容。采用代表环境测试和实际用户诊断反馈，
+没有测试过的组合不宣称完整覆盖；alpha/beta 尤其不能仅由 API 标识推断兼容。
 Qt 私有布局接口还要求运行时版本与编译 SDK 完全一致。私有符号按能力逐项
-解析；某项符号不存在时只关闭相应显示能力。
+解析；某项符号不存在时保留原有其他入口及备用路径。诊断报告按功能列出绘制、
+测宽、布局和上下文的缺失入口。详见 [兼容层设计](docs/COMPATIBILITY.md)。
 
 ## 从源码构建
 
@@ -84,14 +90,14 @@ Qt 6 x64 MSVC SDK，然后运行 `tools\build.bat`。脚本会自动读取 Houdi
 不能将项目根目录、源码目录或磁盘根目录作为输出。
 
 本机装有多个 Houdini 版本时，运行 `tools\build_matrix.ps1`。脚本会为每个
-检测到的 Qt 6 HDK 建立独立输出目录，并跳过缺少匹配 Qt SDK 的版本。由于
-HDK ABI 可以在版本间变化，多版本兼容采用“每版本单独二进制”，不生成一个
-跨版本通用 DLL。
+检测到的 Qt 6 HDK 建立独立输出目录，并跳过缺少匹配 Qt SDK 的版本。
+引擎按 HDK API、完整 Qt 版本和平台命名；共用源码编译，加载器按实际宿主选择。
 
 开发目录按职责划分：
 
 ```text
 source\
+    loader.cpp           独立环境识别、引擎选择与加载诊断
     hook.cpp             插件入口、显示适配与模块协调
     translation\         查词、缓存、模板、编码与临时显示布局
     hooks\               Hook 清单、安装、诊断、模块扫描及兼容性
@@ -115,6 +121,7 @@ dist\                    按 Houdini 完整版本区分的安装压缩包（Git 
 ## 模块职责
 
 - `hook.cpp`：加载宿主能力、注册文字 Hook、协调语言切换与刷新。
+- `loader.cpp`、`hooks/engine_compatibility.h`：不依赖 Qt/HDK 的加载器和共享标识协议。
 - `translation/display_text.h`：UTF-8、显示文本处理、富文本翻译与查词缓存。
 - `translation/translation_json.h`、`placeholder_templates.h`：词典解析与模板匹配。
 - `display_text_layout.h`：Qt 与 Qt Quick 共用的临时显示布局，保留全文统一格式，

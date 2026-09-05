@@ -9,6 +9,51 @@
 
 namespace HoudiniChineseHooks {
 
+// Summaries derive from the same catalog as installation diagnostics, so adding
+// an entry cannot silently omit it here. These are capability observations, not
+// all-or-nothing installation gates: each existing fallback remains available.
+inline QJsonArray capabilityReport(const HookRegistry &registry) {
+    QJsonObject groups;
+    for (const HookSpec &spec : kHookSpecs) {
+        const QString key = QString::fromLatin1(spec.feature);
+        auto group = groups[key].toObject();
+        auto roles = group["roles"].toObject();
+        auto role = roles[spec.role].toObject();
+        const HookRecord &record = registry.record(spec.id);
+        const bool installed = !record.targetChanged && record.modulePresent &&
+            (record.inlinePatched || record.virtualPatched || record.importSlots() != 0);
+        role["catalog_entries"] = role["catalog_entries"].toInt() + 1;
+        role["installed_entries"] = role["installed_entries"].toInt() + (installed ? 1 : 0);
+        auto missing = role["unavailable_symbols"].toArray();
+        if (!installed) missing.append(spec.symbol);
+        role["unavailable_symbols"] = missing;
+        roles[spec.role] = role;
+        group["roles"] = roles;
+        groups[key] = group;
+    }
+    QJsonArray result;
+    for (auto it = groups.constBegin(); it != groups.constEnd(); ++it) {
+        auto group = it.value().toObject();
+        group["feature"] = it.key();
+        int total = 0, installed = 0;
+        const auto roles = group["roles"].toObject();
+        QJsonArray unavailableRoles;
+        for (auto role = roles.constBegin(); role != roles.constEnd(); ++role) {
+            const auto data = role.value().toObject();
+            total += data["catalog_entries"].toInt();
+            installed += data["installed_entries"].toInt();
+            if (!data["installed_entries"].toInt()) unavailableRoles.append(role.key());
+        }
+        group["state"] = installed == 0 ? "not_installed" :
+            installed == total ? "catalog_entries_installed" : "partial";
+        group["unavailable_roles"] = unavailableRoles;
+        group["catalog_entries"] = total;
+        group["installed_entries"] = installed;
+        result.append(group);
+    }
+    return result;
+}
+
 // Explicit requests only, on the GUI thread. No original UI strings are saved.
 inline QJsonObject hookReport(const HookRegistry &registry) {
     static constexpr const char *names[] = {
@@ -45,12 +90,13 @@ inline QJsonObject hookReport(const HookRegistry &registry) {
     }
     QJsonObject result;
     result["schema"] = "houdini-chinese-hook-report-v1";
-    result["verified_baseline"] = "Houdini 22.0.368 / Qt 6.8.3 / Windows x64";
     result["runtime_qt"] = qVersion();
+    result["capabilities"] = capabilityReport(registry);
     result["observation_enabled"] = registry.observing();
     result["generation"] = static_cast<qint64>(registry.generation());
     result["coverage_note"] = "Counters are historical observations, not proof of complete UI coverage. "
-        "An unexercised scenario may have zero calls. Import fallback covers import callers only.";
+        "An unexercised scenario may have zero calls. Import fallback covers import callers only. "
+        "Installed catalog entries do not prove compatible private ABI or full visual coverage.";
     result["hooks"] = hooks;
     return result;
 }

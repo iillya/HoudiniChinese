@@ -96,6 +96,7 @@
 #include "detours/detours.h"
 
 #include <UT/UT_HDKVersion.h>
+#include <SYS/SYS_Version.h>
 #include <UT/UT_StringHolder.h>
 #include <UI/UI_DeviceEvent.h>
 
@@ -1485,6 +1486,7 @@ bool attachInlineHook(Function &original, Function replacement) {
 
     g_hookRegistry.beginInline(target);
     DWORD installError = ERROR_SUCCESS;
+    const char *installStage = "thread_snapshot";
     std::vector<HANDLE> threads;
     HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     struct ThreadHandles {
@@ -1515,16 +1517,19 @@ bool attachInlineHook(Function &original, Function replacement) {
                 // A vanished thread can be skipped. A live/inaccessible thread
                 // cannot: its instruction pointer would escape Detours' fixup.
                 installError = GetLastError();
+                installStage = "thread_open";
                 ready = false;
             }
         } while (Thread32Next(snapshot, &entry));
         const DWORD enumerationError = GetLastError();
         if (enumerationError != ERROR_NO_MORE_FILES) {
             installError = enumerationError;
+            installStage = "thread_enumeration";
             ready = false;
         }
     } else {
         installError = GetLastError();
+        installStage = "thread_enumeration";
         ready = false;
     }
     if (snapshot != INVALID_HANDLE_VALUE) {
@@ -1534,8 +1539,10 @@ bool attachInlineHook(Function &original, Function replacement) {
 
     bool installed = false;
     if (ready) {
+        installStage = "transaction_begin";
         installError = DetourTransactionBegin();
         if (installError == NO_ERROR) {
+            installStage = "thread_suspend";
             installError = DetourUpdateThread(GetCurrentThread());
             ready = installError == NO_ERROR;
             for (HANDLE thread : threads) {
@@ -1549,11 +1556,13 @@ bool attachInlineHook(Function &original, Function replacement) {
                 }
             }
             if (ready) {
+                installStage = "detour_attach";
                 installError = DetourAttach(reinterpret_cast<PVOID *>(&original),
                                             reinterpret_cast<PVOID>(replacement));
                 ready = installError == NO_ERROR;
             }
             if (ready) {
+                installStage = "transaction_commit";
                 installError = DetourTransactionCommit();
                 installed = installError == NO_ERROR;
             } else {
@@ -1563,7 +1572,8 @@ bool attachInlineHook(Function &original, Function replacement) {
     }
     originalGuard.installed = installed;
     g_hookRegistry.inlineResult(target, installed,
-        installed ? ERROR_SUCCESS : (installError ? installError : ERROR_GEN_FAILURE));
+        installed ? ERROR_SUCCESS : (installError ? installError : ERROR_GEN_FAILURE),
+        installStage);
     if (!installed)
         original = nullptr;
     return installed;
@@ -5665,6 +5675,10 @@ HoudiniChineseRequestHookReport(const wchar_t *path) noexcept {
         return QMetaObject::invokeMethod(app, [destination] {
             try {
                 auto report = HoudiniChineseHooks::hookReport(g_hookRegistry);
+                report["build_houdini"] = SYS_VERSION_FULL;
+                report["build_qt"] = QT_VERSION_STR;
+                report["build_hdk_api"] = static_cast<qint64>(HDK_API_VERSION);
+                report["runtime_hdk_api"] = static_cast<qint64>(UTgetHDKAPIVersion());
                 report["dictionary_ready"] = g_dictionaryReady.load(std::memory_order_acquire);
                 report["translation_enabled"] = g_enabled.load(std::memory_order_acquire);
                 report["steady_scan_interval_ms"] = HoudiniHookLifecycle::kSteadyScanIntervalMs;
@@ -5680,16 +5694,23 @@ HoudiniChineseRequestHookReport(const wchar_t *path) noexcept {
     } catch (...) { return FALSE; }
 }
 
+// Explicit startup after the loader has checked the embedded identity. Merely
+// loading this library never installs a hook or starts a Qt operation.
+extern "C" __declspec(dllexport) BOOL WINAPI
+HoudiniChineseStartEngine() noexcept {
+    static std::atomic<bool> started{false};
+    if (!isSupportedGuiHost() || !isCompatibleRuntime()) return FALSE;
+    bool expected = false;
+    if (!started.compare_exchange_strong(expected, true)) return TRUE;
+    if (worker(nullptr) == 0) return TRUE;
+    started.store(false);
+    return FALSE;
+}
+
 BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         g_moduleHandle = hinst;
         DisableThreadLibraryCalls(hinst);
-        if (!isSupportedGuiHost())
-            return TRUE;
-        hookLog("DllMain: process attach");
-        HANDLE h = CreateThread(nullptr, 0, worker, nullptr, 0, nullptr);
-        if (h)
-            CloseHandle(h);
     }
     return TRUE;
 }

@@ -36,6 +36,35 @@ def stop():
     _plugin().HoudiniChineseEnableHookDiagnostics(False)
 
 
+def loader_status():
+    """Read bootstrap status even when no compatible engine could be started."""
+    fields = ("magic", "protocol", "machine", "hdk", "qt_major", "qt_minor",
+              "qt_patch", "houdini_major", "houdini_minor", "houdini_build", "houdini_patch")
+
+    class Identity(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_uint32) for name in fields]
+
+    class Status(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_uint32) for name in ("size", "protocol", "status", "error")]
+        _fields_ += [("host", Identity)]
+
+    plugin = _plugin()
+    function = getattr(plugin, "HoudiniChineseGetLoaderStatus", None)
+    if function is None:
+        return {"status": "legacy_direct_engine"}
+    function.argtypes = [ctypes.POINTER(Status), ctypes.c_uint32]
+    function.restype = ctypes.c_int
+    value = Status()
+    if not function(ctypes.byref(value), ctypes.sizeof(value)):
+        raise RuntimeError("Loader status protocol mismatch")
+    names = ("waiting", "starting", "engine_loaded", "unsupported_host", "host_timeout",
+             "mixed_qt_runtime", "missing_hdk_api", "engine_missing", "identity_mismatch",
+             "load_failed", "start_failed", "internal_error", "already_loaded")
+    return {"status": names[value.status] if value.status < len(names) else "unknown",
+            "error": value.error, "protocol": value.protocol,
+            "host": {name: getattr(value.host, name) for name in fields}}
+
+
 def report(path):
     """Queue an atomic JSON write. The destination's parent must exist."""
     destination = Path(path).expanduser().resolve()

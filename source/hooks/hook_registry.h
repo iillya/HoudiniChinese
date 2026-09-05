@@ -378,11 +378,12 @@ class HookRegistry final {
     void beginInline(const void *target) {
         forTarget(target, [](HookRecord &entry) { ++entry.attempts; });
     }
-    void inlineResult(const void *target, bool success, std::uint32_t error) {
+    void inlineResult(const void *target, bool success, std::uint32_t error,
+                      const char *stage = "inline") {
         forTarget(target, [=](HookRecord &entry) {
             entry.inlinePatched = entry.inlinePatched || success;
             entry.lastError = error;
-            entry.errorStage = success ? "" : "inline";
+            entry.errorStage = success ? "" : stage;
         });
     }
     void retryLimited(const void *target) {

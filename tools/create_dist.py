@@ -1,6 +1,7 @@
 """Publish only installable package assets as a versioned ZIP in dist."""
 
 import argparse
+import json
 from pathlib import Path
 import re
 import tempfile
@@ -16,7 +17,13 @@ def create_dist(package: Path, destination: Path, version: str) -> Path:
         "HoudiniChinese/MainMenuCommon.xml",
         "HoudiniChinese/translations/dictionary_zh.json",
         "HoudiniChinese/translations/templates_zh.json",
+        "HoudiniChinese/engine.json",
     ]
+    identity = json.loads((package / "HoudiniChinese/engine.json").read_text(encoding="utf-8"))
+    engine = identity["engine"]
+    if not re.fullmatch(r"HoudiniChineseEngine-hdk\d+-qt[56]\.\d+\.\d+-x64(?:-build\d+\.\d+)?\.dll", engine):
+        raise ValueError("Invalid engine filename")
+    assets.append(f"HoudiniChinese/{engine}")
     draft = "HoudiniChinese/translations/dictionary_rough_zh.json"
     if (package / draft).is_file():
         assets.append(draft)

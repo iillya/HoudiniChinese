@@ -97,8 +97,10 @@ class PackageAssetTests(unittest.TestCase):
             for line in build_script.splitlines()
             if line.lstrip().startswith("cl /nologo")
         ]
-        self.assertEqual(len(compile_lines), 2)
-        for line in compile_lines:
+        self.assertEqual(len(compile_lines), 3)
+        # The independent bootstrap uses its own CRT and shares only plain data.
+        self.assertEqual(sum(" /MT " in f" {line} " for line in compile_lines), 1)
+        for line in (line for line in compile_lines if " /MT " not in f" {line} "):
             self.assertIn(" /MD ", f" {line} ")
             self.assertNotIn(" /MT ", f" {line} ")
         self.assertEqual(

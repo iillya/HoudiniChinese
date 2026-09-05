@@ -50,7 +50,8 @@ void installationStates() {
     assert(registry.generation() == resolvedGeneration);
 
     registry.beginInline(&rawExport);
-    registry.inlineResult(&rawExport, false, 8);
+    registry.inlineResult(&rawExport, false, 8, "detour_attach");
+    assert(std::strcmp(registry.record(outerId).errorStage, "detour_attach") == 0);
     expectState(registry, outerId, "installation_failed");
     registry.registerImport(&rawExport);
     const std::uint64_t registeredGeneration = registry.generation();
@@ -80,6 +81,7 @@ void installationStates() {
 
     // Either successful implementation patch is meaningful without an importer.
     registry.inlineResult(&rawExport, true, 0);
+    assert(std::strcmp(registry.record(outerId).errorStage, "") == 0);
     expectState(registry, outerId, "patched_not_observed");
     registry.resolve(innerId, module,
                      reinterpret_cast<std::uintptr_t>(&virtualExport));

@@ -19,6 +19,12 @@ int main(int argc, char **argv) {
     };
     assert(get(report)["state"] == "import_registered_not_patched");
     assert(get(report)["current_import_slots"].toInteger() == 0);
+    const auto feature = [](const QJsonObject &data, const QString &name) {
+        for (const auto &item : data["capabilities"].toArray())
+            if (item.toObject()["feature"] == name) return item.toObject();
+        return QJsonObject();
+    };
+    assert(feature(report, "native-re")["state"] == "not_installed");
     registry.importResult(reinterpret_cast<void *>(0x1100), 0x2000, 2, 0);
     registry.enableObservation(true);
     {
@@ -31,6 +37,17 @@ int main(int argc, char **argv) {
     assert(get(report)["translated_calls"].toInteger() == 1);
     assert(get(report)["module"] == "libRE.dll");
     assert(get(report)["role"] == "draw");
+    const auto native = feature(report, "native-re");
+    assert(native["state"] == "partial");
+    assert(native["unavailable_roles"].toArray().contains("measure"));
+    assert(!native["unavailable_roles"].toArray().contains("draw"));
+    int catalogTotal = 0;
+    for (const auto &item : report["capabilities"].toArray())
+        catalogTotal += item.toObject()["catalog_entries"].toInt();
+    assert(catalogTotal == static_cast<int>(kHookCount));
+    // A stale patch cannot report availability after an export changes.
+    registry.resolve(id, 0x1000, 0x1200);
+    assert(feature(hookReport(registry), "native-re")["state"] == "not_installed");
     QTemporaryDir temporary;
     assert(temporary.isValid());
     const auto path = temporary.filePath("report.json");

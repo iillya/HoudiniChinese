@@ -121,6 +121,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0prepare_build_output.p
 if errorlevel 1 exit /b 1
 
 echo === Target: Houdini %HVER%, Qt %QTVERSION%, %CPPSTD% ===
+python "%ROOT%\tools\generate_engine_metadata.py" "%HFS%" "%QTVERSION%" "%OBJDIR%"
+if errorlevel 1 exit /b 1
+set /p ENGINE_NAME=<"%OBJDIR%\engine_name.txt"
+rc /nologo /fo "%OBJDIR%\engine.res" "%OBJDIR%\engine.rc"
+if errorlevel 1 exit /b 1
+
+rem The loader shares no allocations with Qt/HDK and has no dependency on them.
+cl /nologo /O2 /MT /W4 /WX /EHsc /std:c++17 /utf-8 /LD ^
+   /DWIN32_LEAN_AND_MEAN /DNOMINMAX /D_WIN32_WINNT=0x0602 ^
+   "%CPP%\loader.cpp" /Fo"%OBJDIR%\loader.obj" ^
+   /link /OUT:"%OUT%\HoudiniChineseHook.dll" ^
+   /IMPLIB:"%OBJDIR%\loader.lib" version.lib
+if errorlevel 1 exit /b 1
+
 echo === Compiling Detours ===
 cl /nologo /O2 /MD /W3 /c /EHsc /std:c++17 /Zc:gotoScope- ^
    /DWIN32_LEAN_AND_MEAN /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS ^
@@ -140,6 +154,7 @@ cl /nologo /O2 /MD /W4 /WX /c /EHsc /std:%CPPSTD% /Zc:__cplusplus /permissive- /
    /I"%QT%\include" ^
    /external:I"%HFS%\toolkit\include" /external:W0 ^
    /I"%CPP%\detours" ^
+   /FI"%OBJDIR%\engine_build_identity.h" ^
    "%CPP%\hook.cpp" ^
    /Fo"%OBJDIR%\hook.obj"
 if errorlevel 1 exit /b 1
@@ -158,8 +173,8 @@ if errorlevel 1 (
     exit /b 1
 )
 
-link /nologo /DLL "%OBJDIR%\hook.obj" ^
-   /OUT:"%OUT%\HoudiniChineseHook.dll" ^
+link /nologo /DLL "%OBJDIR%\hook.obj" "%OBJDIR%\engine.res" ^
+   /OUT:"%OBJDIR%\%ENGINE_NAME%" ^
    /IMPLIB:"%OBJDIR%\HoudiniChineseHook.lib" ^
    /LIBPATH:"%HFS%\custom\houdini\dsolib" ^
    "%OBJDIR%\detours.lib" ^
@@ -176,6 +191,10 @@ python "%ROOT%\tools\generate_package_json.py" ^
    "%OUT%\package\HoudiniChinese.json" "%HVER%"
 if errorlevel 1 exit /b 1
 copy /Y "%OUT%\HoudiniChineseHook.dll" "%OUT%\package\HoudiniChinese\HoudiniChineseHook.dll" >nul
+if errorlevel 1 exit /b 1
+copy /Y "%OBJDIR%\%ENGINE_NAME%" "%OUT%\package\HoudiniChinese\%ENGINE_NAME%" >nul
+if errorlevel 1 exit /b 1
+copy /Y "%OBJDIR%\engine.json" "%OUT%\package\HoudiniChinese\engine.json" >nul
 if errorlevel 1 exit /b 1
 copy /Y "%ROOT%\package\HoudiniChinese\MainMenuCommon.xml" "%OUT%\package\HoudiniChinese\MainMenuCommon.xml" >nul
 if errorlevel 1 exit /b 1
