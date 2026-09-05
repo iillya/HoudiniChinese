@@ -492,8 +492,6 @@ QString lookupTranslation(const QString &trimmed) {
         trimmed, [&trimmed] { return lookupTranslationUncached(trimmed); });
 }
 
-bool isFocusedEditValue(const QString &text);
-HoudiniChineseEditors::Focus g_editorFocus;
 QList<QPointer<QWindow>> g_nodeInfoWindows;
 std::array<QPointer<QWindow>, 128> g_knownQtWindows{};
 std::size_t g_nextKnownQtWindow = 0;
@@ -588,14 +586,6 @@ QString displayTranslation(const QString &text) {
         HoudiniChineseHooks::noteTranslationOutcome(HoudiniChineseHooks::TranslationOutcome::Protected);
         return {};
     }
-    // This common boundary also covers Houdini's native RE/RV text renderer.
-    // Exclude only text belonging to the currently focused editor; unrelated
-    // labels must remain translated while the user is typing.
-    if (HoudiniChineseTextContext::current.role == TextRole::Unknown &&
-        isFocusedEditValue(text)) {
-        HoudiniChineseHooks::noteTranslationOutcome(HoudiniChineseHooks::TranslationOutcome::Protected);
-        return {};
-    }
     HoudiniChineseHooks::noteTranslationOutcome(translated.isEmpty()
         ? HoudiniChineseHooks::TranslationOutcome::LookupMiss
         : HoudiniChineseHooks::TranslationOutcome::Translated);
@@ -609,7 +599,7 @@ QString displayTranslation(const QString &text) {
 
 // Callers that have already proved the text belongs to a display-only Qt
 // Quick label do not need the comparatively expensive Houdini UI_Text stack
-// classification. Focused-editor protection still runs in displayTranslation.
+// classification. Explicit input-owner protection still runs in displayTranslation.
 QString displayQuickLabelTranslation(const QString &text) {
     ScopedAllowHoudiniUiText guard;
     return displayTranslation(text);
@@ -617,61 +607,8 @@ QString displayQuickLabelTranslation(const QString &text) {
 
 // User-entered text is data, not a UI label. Protect all standard editable
 // widgets and Houdini's private input-method based editors.
-// Offscreen paint devices need the focused-value check as well.
 bool isProtectedTextWidget(const QWidget *w) {
     return HoudiniChineseTextContext::widgetRole(w) == TextRole::UserValue;
-}
-
-// Use the paint device as widget context when the Qt paint path exposes it.
-bool isFocusedEditValue(const QString &text) {
-    if (text.isEmpty() || !g_editorFocus.active()) {
-        return false;
-    }
-    QApplication *app =
-        qobject_cast<QApplication *>(QCoreApplication::instance());
-    // QSG hooks may run on the render thread. QWidget focus and input-method
-    // queries are GUI-thread-only, so never access them from that thread.
-    if (!app || QThread::currentThread() != app->thread())
-        return g_editorFocus.active();
-    QWidget *fw = app->focusWidget();
-    if (!fw)
-        fw = g_editorFocus.widget();
-    if (!fw)
-        return false;
-    // Qt may paint an editor value in several runs (selection, preedit text,
-    // password echo, etc.), so equality with the complete value is too strict.
-    // Treat a non-empty painted run contained in the editor value as user data.
-    const auto isValueRun = [&text](const QString &value) {
-        return !text.isEmpty() && !value.isEmpty() &&
-               (value == text || value.contains(text));
-    };
-    for (QWidget *w = fw; w; w = w->parentWidget()) {
-        if (const auto *le = qobject_cast<const QLineEdit *>(w))
-            if (isValueRun(le->text()))
-                return true;
-        if (const auto *sp = qobject_cast<const QAbstractSpinBox *>(w))
-            if (isValueRun(sp->text()))
-                return true;
-        if (const auto *te = qobject_cast<const QTextEdit *>(w))
-            if (!te->isReadOnly() && isValueRun(te->toPlainText()))
-                return true;
-        if (const auto *pe = qobject_cast<const QPlainTextEdit *>(w))
-            if (!pe->isReadOnly() && isValueRun(pe->toPlainText()))
-                return true;
-        if (const auto *cb = qobject_cast<const QComboBox *>(w))
-            if (cb->isEditable() && isValueRun(cb->currentText()))
-                return true;
-
-        // Houdini's parameter editor is a private QWidget rather than a
-        // QLineEdit. Its input-method queries are the stable public boundary.
-        const QVariant surrounding = w->inputMethodQuery(Qt::ImSurroundingText);
-        if (surrounding.isValid() && isValueRun(surrounding.toString()))
-            return true;
-        const QVariant selection = w->inputMethodQuery(Qt::ImCurrentSelection);
-        if (selection.isValid() && isValueRun(selection.toString()))
-            return true;
-    }
-    return false;
 }
 
 TextRole textRoleForDevice(QPaintDevice *device) {
@@ -2081,7 +2018,7 @@ TextRole nativeLookTextRole(void *look) {
     // UI_InputFieldLook is not derived from UI_Text. Only derived UI_Text
     // looks represent labels/buttons/menu text; exclude exact UI_Text because
     // that base look is also used by editor-like controls and already has a
-    // dedicated paint hook with focused-value protection.
+    // dedicated paint hook with device-owner protection.
     const bool derivedUiText = guardedNativeHasBase(look, ".?AVUI_Text@@") &&
                                !guardedNativeIsExactType(look, ".?AVUI_Text@@");
     const bool display = derivedUiText ||
@@ -3549,7 +3486,7 @@ HC_DECLARE_NATIVE_TEXT_RENDER_HOOK(Overlap)
 // libFUSE, libFUI and libIMGUI; filtering the exact type here silently drops
 // those clients. Keep unknown ownership here: device roles protect actual
 // editors, explicit owner scopes identify labels, and only unresolved native
-// calls use the legacy focused-value fallback.
+// calls retain their existing editor-stack protection.
 UILookRenderFn g_uiTextRender = nullptr;
 void hookedUITextRender(void *self, void *render, int x, int y, int width,
                         int height, void *data) {
@@ -4415,20 +4352,6 @@ class RefreshEventFilter final : public QObject {
                         });
                     }
                 }
-            }
-        }
-        if (type == QEvent::FocusIn) {
-            if (auto *widget = qobject_cast<QWidget *>(object)) {
-                // 任意 QWidget 获得焦点都记录为“正在编辑/操作的控件”；只有
-                // 画笔设备正是这个控件时才跳过（它绘制的就是自己的输入内容），
-                // 其它控件/标签的画笔设备不是它，照常翻译。
-                if (isProtectedTextWidget(widget)) {
-                    g_editorFocus.set(widget);
-                }
-            }
-        } else if (type == QEvent::FocusOut) {
-            if (auto *widget = qobject_cast<QWidget *>(object)) {
-                g_editorFocus.clearIf(widget);
             }
         }
         if (type == QEvent::Show || type == QEvent::Polish ||
@@ -5670,11 +5593,6 @@ void installRefreshFilter() {
         filter = new RefreshEventFilter(QApplication::instance());
         QApplication::instance()->installEventFilter(filter);
         hookLog("installRefreshFilter: installed event filter");
-    }
-    QWidget *focusWidget = QApplication::focusWidget();
-    if (focusWidget &&
-        (isProtectedTextWidget(focusWidget))) {
-        g_editorFocus.set(focusWidget);
     }
     rememberQtWindow(QGuiApplication::focusWindow());
     // Houdini may already be idle when the plug-in finishes loading, so force

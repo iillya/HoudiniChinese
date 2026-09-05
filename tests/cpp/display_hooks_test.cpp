@@ -393,13 +393,11 @@ int main(int argc, char **argv) {
     assert(!g_inDisplayTranslation && displayTranslation(english) == chinese);
 
     // Owner evidence wins over coincidentally equal text elsewhere on screen.
-    g_editorFocus.set(&editor);
     QLabel label(english);
     label.setAttribute(Qt::WA_InputMethodEnabled, true);
     assert(displayTranslationForDevice(&label, english) == chinese);
     assert(displayQuickLabelTranslation(english) == chinese);
     assert(displayTranslationForDevice(&editor, english).isEmpty());
-    assert(isFocusedEditValue(english)); // Unknown native fallback still exists.
     // A native input and its sibling labels can share one QWidget surface.
     // Toggling IME support must not revoke an explicit native label owner.
     QWidget nativeSurface;
@@ -411,10 +409,10 @@ int main(int argc, char **argv) {
         { TextScope nativeInputOwner(TextRole::UserValue);
           assert(displayTranslationForDevice(&nativeSurface, english).isEmpty()); }
     }
-    // An IME canvas is unknown, not an editor class. Unknown values still
-    // use the focused-value fallback; the same editor text stays protected.
+    // An IME canvas is unknown, not an editor class. Identical text in an
+    // unrelated editor must not suppress its translation.
     assert(textRoleForDevice(&nativeSurface) == TextRole::Unknown);
-    assert(displayTranslationForDevice(&nativeSurface, english).isEmpty());
+    assert(displayTranslationForDevice(&nativeSurface, english) == chinese);
     QComboBox combo;
     combo.addItem(english);
     assert(displayTranslationForDevice(&combo, english) == chinese);
@@ -445,7 +443,6 @@ int main(int argc, char **argv) {
     }
     assert(HoudiniChineseTextContext::current.role == TextRole::Unknown);
     assert(displayTranslationForDevice(&label, english) == chinese);
-    g_editorFocus.set(nullptr);
     // Shared forwarding keeps the owner's protection until the original draw
     // returns, including nested overloads that paint through another device.
     {

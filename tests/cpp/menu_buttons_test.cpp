@@ -84,29 +84,10 @@ static void checkBaseAdjustment() {
     assert(nonVirtualBase(&virtualBase, ".?AVRttiLeft@@") == nullptr);
 }
 
-static void checkEditorLifetime() {
-    HoudiniChineseEditors::Focus focus;
-    auto *first = new QWidget;
-    auto *second = new QWidget;
-    focus.set(first);
-    assert(focus.active() && focus.widget() == first);
-    focus.set(second);
-    delete first;
-    assert(focus.active() && focus.widget() == second);
-    // No FocusOut is sent for this manually tracked, never-focused widget.
-    delete second;
-    assert(!focus.active() && focus.widget() == nullptr);
-    QWidget next;
-    focus.set(&next);
-    focus.clearIf(&next);
-    assert(!focus.active());
-}
-
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     checkNativeAnchor();
     checkBaseAdjustment();
-    checkEditorLifetime();
     QWidget root;
     root.resize(640, 200);
     root.show();
