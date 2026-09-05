@@ -680,8 +680,11 @@ TextRole textRoleForDevice(QPaintDevice *device) {
     auto *app = QCoreApplication::instance();
     if (!app || QThread::currentThread() != app->thread())
         return TextRole::Unknown; // Never inspect QWidget on a render thread.
+    // A shared native canvas is not an editor class. Only concrete Qt
+    // editor types can assign UserValue here; native ownership is established
+    // from UI_Look RTTI. IME flags remain only in focus-value fallback tracking.
     return HoudiniChineseTextContext::widgetRole(
-        device ? dynamic_cast<QWidget *>(device) : nullptr);
+        device ? dynamic_cast<QWidget *>(device) : nullptr, false);
 }
 
 QString displayTranslationForDevice(QPaintDevice *device, const QString &text) {
@@ -2028,7 +2031,7 @@ void *guardedUIItemListSubmenu(void *list, int index) {
 
 struct NativeLookTextCacheEntry final {
     void **vtable = nullptr;
-    bool allowUiText = false;
+    TextRole role = TextRole::Unknown;
 };
 
 thread_local std::array<NativeLookTextCacheEntry, 128> g_nativeLookTextCache{};
@@ -2048,14 +2051,14 @@ void **guardedNativeVtable(void *object) {
 // objects and draws outside UI_Look still run the existing classification.
 struct NativeLookDecision {
     const void *object = nullptr;
-    bool allow = false;
+    TextRole role = TextRole::Unknown;
 };
 thread_local NativeLookDecision g_activeNativeLookDecision;
 class ScopedNativeLookDecision final {
   public:
-    ScopedNativeLookDecision(const void *object, bool allow)
+    ScopedNativeLookDecision(const void *object, TextRole role)
         : previous_(g_activeNativeLookDecision) {
-        g_activeNativeLookDecision = {object, allow};
+        g_activeNativeLookDecision = {object, role};
     }
     ~ScopedNativeLookDecision() { g_activeNativeLookDecision = previous_; }
     ScopedNativeLookDecision(const ScopedNativeLookDecision &) = delete;
@@ -2064,15 +2067,15 @@ class ScopedNativeLookDecision final {
     NativeLookDecision previous_;
 };
 
-bool shouldAllowNativeLookText(void *look) {
+TextRole nativeLookTextRole(void *look) {
     if (look && g_activeNativeLookDecision.object == look)
-        return g_activeNativeLookDecision.allow;
+        return g_activeNativeLookDecision.role;
     void **vtable = guardedNativeVtable(look);
     if (!vtable)
-        return false;
+        return TextRole::Unknown;
     for (std::size_t index = 0; index < g_nativeLookTextCacheSize; ++index) {
         if (g_nativeLookTextCache[index].vtable == vtable)
-            return g_nativeLookTextCache[index].allowUiText;
+            return g_nativeLookTextCache[index].role;
     }
 
     // UI_InputFieldLook is not derived from UI_Text. Only derived UI_Text
@@ -2081,7 +2084,7 @@ bool shouldAllowNativeLookText(void *look) {
     // dedicated paint hook with focused-value protection.
     const bool derivedUiText = guardedNativeHasBase(look, ".?AVUI_Text@@") &&
                                !guardedNativeIsExactType(look, ".?AVUI_Text@@");
-    const bool allow = derivedUiText ||
+    const bool display = derivedUiText ||
                        guardedNativeHasBase(look, ".?AVUI_FormattedText@@") ||
                        guardedNativeHasBase(look, ".?AVUI_HelpTipLook@@");
 
@@ -2090,8 +2093,16 @@ bool shouldAllowNativeLookText(void *look) {
             ? g_nativeLookTextCacheSize++
             : (reinterpret_cast<std::uintptr_t>(vtable) >> 4) %
                   g_nativeLookTextCache.size();
-    g_nativeLookTextCache[slot] = {vtable, allow};
-    return allow;
+    // UI_InputFieldLook has its own paint/render exports and RTTI. Protect
+    // it and subclasses regardless of focus, without protecting sibling looks.
+    const TextRole role = guardedNativeHasBase(look, ".?AVUI_InputFieldLook@@")
+        ? TextRole::UserValue : display ? TextRole::DisplayLabel : TextRole::Unknown;
+    g_nativeLookTextCache[slot] = {vtable, role};
+    return role;
+}
+
+bool shouldAllowNativeLookText(void *look) {
+    return nativeLookTextRole(look) == TextRole::DisplayLabel;
 }
 
 void hookedUILookDraw(void *look, void *render, int x, int y, int width,
@@ -2101,13 +2112,9 @@ void hookedUILookDraw(void *look, void *render, int x, int y, int width,
                                g_visibleUILookCount, g_visibleUILooks);
     if (!g_uiLookDraw)
         return;
-    const bool allowText = shouldAllowNativeLookText(look);
-    ScopedNativeLookDecision decision(look, allowText);
-    if (!allowText) {
-        g_uiLookDraw(look, render, x, y, width, height, data);
-        return;
-    }
-    ScopedAllowHoudiniUiText guard;
+    const TextRole role = nativeLookTextRole(look);
+    ScopedNativeLookDecision decision(look, role);
+    TextScope owner(role, role == TextRole::DisplayLabel);
     g_uiLookDraw(look, render, x, y, width, height, data);
 }
 

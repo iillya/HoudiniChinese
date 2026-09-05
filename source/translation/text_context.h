@@ -47,7 +47,7 @@ class Scope final {
     bool changed_ = false;
 };
 
-inline Role widgetRole(const QWidget *widget) {
+inline Role widgetRole(const QWidget *widget, bool inputMethodFallback = true) {
     if (!widget) return Role::Unknown;
     // Item views contain user-created editors, so test the actual paint owner
     // before classifying a view or its viewport as display text.
@@ -76,7 +76,7 @@ inline Role widgetRole(const QWidget *widget) {
         if (edit->viewport() == widget) return Role::UserValue;
     if (auto *view = qobject_cast<const QAbstractItemView *>(parent))
         if (view->viewport() == widget) return Role::DisplayLabel;
-    return widget->testAttribute(Qt::WA_InputMethodEnabled)
+    return inputMethodFallback && widget->testAttribute(Qt::WA_InputMethodEnabled)
         ? Role::UserValue : Role::Unknown;
 }
 

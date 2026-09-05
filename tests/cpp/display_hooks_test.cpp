@@ -8,6 +8,9 @@
 #include <iostream>
 #include <thread>
 
+// MSVC RTTI fixture with the host class identity; no Houdini ABI calls.
+class UI_InputFieldLook { public: virtual ~UI_InputFieldLook() = default; };
+class DerivedInputLookFixture : public UI_InputFieldLook {};
 namespace {
 QString measured;
 int measuredLength = -2;
@@ -397,6 +400,21 @@ int main(int argc, char **argv) {
     assert(displayQuickLabelTranslation(english) == chinese);
     assert(displayTranslationForDevice(&editor, english).isEmpty());
     assert(isFocusedEditValue(english)); // Unknown native fallback still exists.
+    // A native input and its sibling labels can share one QWidget surface.
+    // Toggling IME support must not revoke an explicit native label owner.
+    QWidget nativeSurface;
+    for (bool inputActive : {false, true, false, true}) {
+        nativeSurface.setAttribute(Qt::WA_InputMethodEnabled, inputActive);
+        ScopedAllowHoudiniUiText knownNativeLabel;
+        assert(displayTranslationForDevice(&nativeSurface, english) == chinese);
+        assert(displayTranslationForDevice(&editor, english).isEmpty());
+        { TextScope nativeInputOwner(TextRole::UserValue);
+          assert(displayTranslationForDevice(&nativeSurface, english).isEmpty()); }
+    }
+    // An IME canvas is unknown, not an editor class. Unknown values still
+    // use the focused-value fallback; the same editor text stays protected.
+    assert(textRoleForDevice(&nativeSurface) == TextRole::Unknown);
+    assert(displayTranslationForDevice(&nativeSurface, english).isEmpty());
     QComboBox combo;
     combo.addItem(english);
     assert(displayTranslationForDevice(&combo, english) == chinese);
@@ -443,12 +461,17 @@ int main(int argc, char **argv) {
 
     // Reuse is bounded by object, draw lifetime and thread, including a
     // negative classification. It must never grant permission to an editor.
+    UI_InputFieldLook inputLookFixture;
+    DerivedInputLookFixture derivedInputLookFixture;
+    assert(nativeLookTextRole(&inputLookFixture) == TextRole::UserValue);
+    assert(nativeLookTextRole(&derivedInputLookFixture) == TextRole::UserValue);
+    assert(!shouldAllowNativeLookText(&inputLookFixture));
     int firstLook = 0, secondLook = 0;
     {
-        ScopedNativeLookDecision first(&firstLook, true);
+        ScopedNativeLookDecision first(&firstLook, TextRole::DisplayLabel);
         assert(shouldAllowNativeLookText(&firstLook));
         {
-            ScopedNativeLookDecision second(&secondLook, false);
+            ScopedNativeLookDecision second(&secondLook, TextRole::UserValue);
             assert(!shouldAllowNativeLookText(&secondLook));
         }
         assert(shouldAllowNativeLookText(&firstLook));
