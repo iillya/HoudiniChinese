@@ -109,6 +109,73 @@ inline QRect availableSpace(void *root, const Api &api) {
 
 namespace HoudiniChineseButtons {
 
+// Retry only while the main window is unavailable. Once the pair exists,
+// ownership checks are driven by window events or the pair's destruction.
+class OwnerWatch final : public QObject {
+  public:
+    using Ensure = std::function<QObject *()>;
+    explicit OwnerWatch(QObject *parent, Ensure ensure, int intervalMs = 1000,
+                        int maxAttempts = 30)
+        : QObject(parent), ensure_(std::move(ensure)), maxAttempts_(maxAttempts) {
+        retry_ = new QTimer(this);
+        retry_->setInterval(intervalMs);
+        connect(retry_, &QTimer::timeout, this, [this] { attempt(); });
+        if (auto *app = QCoreApplication::instance()) app->installEventFilter(this);
+        request();
+    }
+    ~OwnerWatch() override { QObject::disconnect(destroyed_); }
+
+    void request() {
+        if (pending_) return;
+        pending_ = true;
+        QTimer::singleShot(0, this, [this] {
+            pending_ = false;
+            remaining_ = maxAttempts_;
+            attempt();
+        });
+    }
+
+  protected:
+    bool eventFilter(QObject *object, QEvent *event) override {
+        if (event->type() == QEvent::Show || event->type() == QEvent::WinIdChange) {
+            if (auto *widget = qobject_cast<QWidget *>(object))
+                if (widget->isWindow()) request();
+        }
+        return false;
+    }
+
+  private:
+    Ensure ensure_;
+    QTimer *retry_ = nullptr;
+    QPointer<QObject> tracked_;
+    QMetaObject::Connection destroyed_;
+    int maxAttempts_;
+    int remaining_ = 0;
+    bool pending_ = false;
+
+    void attempt() noexcept {
+        if (remaining_ <= 0) { retry_->stop(); return; }
+        --remaining_;
+        try {
+            QObject *pair = ensure_();
+            if (pair) {
+                if (tracked_ != pair) {
+                    QObject::disconnect(destroyed_);
+                    tracked_ = pair;
+                    destroyed_ = connect(pair, &QObject::destroyed, this,
+                                         [this] { request(); });
+                }
+                retry_->stop();
+                return;
+            }
+        } catch (...) {
+            // A failed optional UI creation must not escape Qt's event loop.
+        }
+        if (remaining_ > 0) retry_->start();
+        else retry_->stop();
+    }
+};
+
 enum class Action { ToggleLanguage, EditShortcut, OpenAuthor };
 
 // Qt owns the left-click gesture, mouse grab, hover and cancellation. The

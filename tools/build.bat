@@ -212,7 +212,7 @@ copy /Y "%ROOT%\translations\templates_zh.json" "%OUT%\package\HoudiniChinese\tr
 if errorlevel 1 exit /b 1
 
 echo Build complete for Houdini %HVER%:
-python "%ROOT%\tools\create_dist.py" "%OUT%\package" "%ROOT%\dist" "%HFULL%"
+python "%ROOT%\tools\create_dist.py" "%OUT%\package" "%ROOT%\dist" "%HFULL%" --dictionary-source "%ROOT%\translations"
 if errorlevel 1 exit /b 1
 echo   %OUT%\HoudiniChineseHook.dll
 echo   %OUT%\package\HoudiniChinese.json

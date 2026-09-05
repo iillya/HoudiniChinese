@@ -64,7 +64,7 @@ def bound_entries(source):
         r'\b(g_\w+)\s*=\s*[^;]*?GetProcAddress\(\s*\w+\s*,\s*(\w+)\s*\)', source):
         if constant in constants:
             variables[variable] = constants[constant]
-    for variable, handler in re.findall(r'attachInlineHook\(\s*(g_\w+)\s*,\s*&?(hooked\w+)\s*\)', source):
+    for variable, handler in re.findall(r'attachInlineHook\(\s*(g_\w+)\s*,\s*&?(hooked\w+)\s*(?:,\s*(?:lateAttempt|true|false)\s*)?\)', source):
         put(handler, variables[variable], "inline")
 
     for variable, handler in re.findall(

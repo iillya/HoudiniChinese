@@ -1,9 +1,14 @@
 from pathlib import Path
-import json,shutil,runpy
+import argparse,json,runpy
+parser=argparse.ArgumentParser(description="Package the opt-in UI_Look recovery experiment")
+parser.add_argument("--package",type=Path)
+parser.add_argument("--tag",default="look-fix-experiment")
+args=parser.parse_args()
 root=Path(__file__).resolve().parent.parent
-package=root/'build/out-look-fix/package'
-for dictionary in (root/'translations').glob('*_zh.json'):
-    shutil.copy2(dictionary,package/'HoudiniChinese/translations'/dictionary.name)
+package=args.package or root/'build/out-look-fix/package'
+package=package.resolve()
+distribution=runpy.run_path(str(root/'tools/create_dist.py'))
+distribution['stage_dictionaries'](root/'translations',package)
 config=package/'HoudiniChinese.json'
 data=json.loads(config.read_text(encoding='utf-8'))
 data['env']=[{'HOUDINI_CHINESE_EXPERIMENT_QT_INLINE':'1'}, {'HOUDINI_CHINESE_EXPERIMENT_LATE_LOOK':'1'}]
@@ -48,9 +53,6 @@ def _hc_late_look_ready():
     QTimer.singleShot(151000, lambda: plugin.HoudiniChineseEnableHookDiagnostics(0))
 _hc_late_look_ready()
 ''',encoding='utf-8')
-create=runpy.run_path(str(root/'tools/create_dist.py'))['create_dist']
-archive=create(package,root/'dist','22.0.368')
-archive.replace(root/'dist/HoudiniChinese-Houdini-22.0.368-look-fix-experiment.zip')
-shutil.copyfile(root/'dist/HoudiniChinese-Houdini-22.0.368-stable-1b60edb.zip',root/'dist/HoudiniChinese-Houdini-22.0.368.zip')
-(root/'build/look-fix-runtime/houdini22.0').mkdir(parents=True,exist_ok=True)
-print('Prepared self-contained late-look experiment package')
+create=distribution['create_dist']
+archive=create(package,root/'dist','22.0.368',tag=args.tag)
+print(archive)

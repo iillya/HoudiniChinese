@@ -169,6 +169,8 @@ if not "%errorlevel%"=="0" exit /b 1
 "%TESTOUT%\utf8_text_test.exe"
 if not "%errorlevel%"=="0" exit /b 1
 
+call "%ROOT%\tests\detour_allocation.bat"
+if not "%errorlevel%"=="0" exit /b 1
 call "%ROOT%\tests\hooks.bat"
 if not "%errorlevel%"=="0" exit /b 1
 call "%ROOT%\tests\engine_loader.bat"

@@ -8,7 +8,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import generate_engine_metadata as metadata
-from create_dist import create_dist
+from create_dist import create_dist, stage_dictionaries
 
 
 class EnginePackageTests(unittest.TestCase):
@@ -57,6 +57,36 @@ class EnginePackageTests(unittest.TestCase):
         target = create_dist(package, self.root / "dist", "22.0.368")
         with zipfile.ZipFile(target) as archive:
             self.assertEqual(set(archive.namelist()), {*assets, "HoudiniChinese/engine.json"})
+        source = self.root / "dictionaries"
+        source.mkdir()
+        for name in ("dictionary_zh.json", "templates_zh.json", "dictionary_extra_zh.json"):
+            (source / name).write_text('{"translations":{"English":"Chinese"}}')
+        stage_dictionaries(source, package)
+        (plugin / "translations/runtime_capture_zh.json").write_text("private")
+        startup = plugin / "python3.13libs/uiready.py"
+        startup.parent.mkdir()
+        startup.write_text("# fixture")
+        (startup.parent / "widgets.json").write_text("private")
+        target = create_dist(package, self.root / "dist", "22.0.368")
+        with zipfile.ZipFile(target) as archive:
+            self.assertIn("HoudiniChinese/translations/dictionary_extra_zh.json", archive.namelist())
+            self.assertIn("HoudiniChinese/python3.13libs/uiready.py", archive.namelist())
+            self.assertNotIn("HoudiniChinese/python3.13libs/widgets.json", archive.namelist())
+            self.assertNotIn("HoudiniChinese/translations/runtime_capture_zh.json", archive.namelist())
+            self.assertEqual(len(archive.namelist()), len(set(archive.namelist())))
+        untagged = target.read_bytes()
+        tagged = create_dist(package, self.root / "dist", "22.0.368", tag="audit")
+        self.assertNotEqual(tagged, target)
+        self.assertEqual(target.read_bytes(), untagged)
+        with self.assertRaises(ValueError):
+            create_dist(package, self.root / "dist", "22.0.368", tag="../bad")
+        manifest = plugin / "dictionary_manifest.json"
+        valid_manifest = manifest.read_bytes()
+        manifest.write_text(json.dumps(["../private_zh.json"]))
+        with self.assertRaises(ValueError):
+            create_dist(package, self.root / "dist", "22.0.368")
+        self.assertEqual(target.read_bytes(), untagged)
+        manifest.write_bytes(valid_manifest)
         previous = target.read_bytes()
         for invalid in ("../engine.dll", "C:/bad.dll", "other.dll"):
             data["engine"] = invalid

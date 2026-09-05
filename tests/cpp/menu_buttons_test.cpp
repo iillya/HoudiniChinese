@@ -84,8 +84,38 @@ static void checkBaseAdjustment() {
     assert(nonVirtualBase(&virtualBase, ".?AVRttiLeft@@") == nullptr);
 }
 
+static void checkOwnerWatch() {
+    QObject lifetime;
+    QPointer<QObject> owner;
+    int queries = 0;
+    OwnerWatch watch(&lifetime, [&]() -> QObject * { ++queries; return owner.data(); }, 5, 3);
+    flush();
+    QTest::qWait(50);
+    assert(queries == 3); // Startup failure stops after a bounded budget.
+    QTest::qWait(30);
+    assert(queries == 3);
+    owner = new QObject;
+    QWidget newWindow;
+    newWindow.show(); // A later main-window event restarts discovery.
+    flush();
+    assert(queries > 3);
+    const int settled = queries;
+    QTest::qWait(50);
+    assert(queries == settled); // No idle ownership polling after success.
+    delete owner.data();
+    owner = new QObject;
+    flush();
+    assert(queries == settled + 1); // Pair/owner destruction schedules repair.
+    QTest::qWait(30);
+    assert(queries == settled + 1);
+    for (auto *timer : watch.findChildren<QTimer *>()) assert(!timer->isActive());
+    delete owner.data();
+    // A pending callback is cancelled with its watcher.
+}
+
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
+    checkOwnerWatch();
     checkNativeAnchor();
     checkBaseAdjustment();
     QWidget root;

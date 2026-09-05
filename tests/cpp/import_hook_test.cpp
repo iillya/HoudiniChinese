@@ -173,6 +173,20 @@ int main() {
     assertRejectedIdentityField(noImports, &emptyNt->Signature, DWORD{0});
     assertRejectedIdentityField(noImports, &emptyNt->OptionalHeader.Magic, WORD{0});
 
+    // Reproduce a protection change after ImageReader cached readability.
+    // Reads must fail safely even though contains() has a stale region cache.
+    for (DWORD blocked : {DWORD{PAGE_NOACCESS}, DWORD{PAGE_READONLY | PAGE_GUARD}}) {
+        HoudiniChineseImports::detail::ImageReader reader(noImports, emptyNt->OptionalHeader.SizeOfImage);
+        unsigned char byte = 0;
+        assert(reader.copy(0, &byte, 1));
+        DWORD previous = 0;
+        assert(VirtualProtect(emptyBase, sizeof(IMAGE_DOS_HEADER), blocked, &previous));
+        const bool copied = reader.copy(0, &byte, 1);
+        DWORD ignored = 0;
+        assert(VirtualProtect(emptyBase, sizeof(IMAGE_DOS_HEADER), previous, &ignored));
+        assert(!copied);
+    }
+
     // A third-party image with protected headers cannot crash the GUI scanner.
     // Keep this owned, import-free fixture idle and restore each page before
     // assertions or any subsequent loader activity.

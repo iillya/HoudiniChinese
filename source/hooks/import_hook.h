@@ -4,6 +4,7 @@
 #include <Psapi.h>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace HoudiniChineseImports {
 
@@ -77,10 +78,18 @@ public:
     bool copy(std::size_t offset, void *destination, std::size_t length) noexcept {
         if (!destination || !contains(offset, length))
             return false;
-        SIZE_T copied = 0;
-        return ReadProcessMemory(GetCurrentProcess(),
-                   reinterpret_cast<const void *>(base_ + offset),
-                   destination, length, &copied) && copied == length;
+        // This runs once per import slot across many modules. Keep the read
+        // in-process rather than adding a ReadProcessMemory syscall per slot.
+        __try {
+            std::memcpy(destination, reinterpret_cast<const void *>(base_ + offset), length);
+            return true;
+        } __except ((GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
+                     GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
+                     GetExceptionCode() == EXCEPTION_GUARD_PAGE ||
+                     GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT)
+                        ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+            return false;
+        }
     }
 
 private:
@@ -135,24 +144,22 @@ PatchResult patchModuleWithProtection(HMODULE module, void *original,
         recordFailure(result, ERROR_BAD_EXE_FORMAT);
         return result;
     };
-    if (!reader.contains(0, sizeof(IMAGE_DOS_HEADER)))
+    IMAGE_DOS_HEADER dos{};
+    if (!reader.copy(0, &dos, sizeof(dos)) || dos.e_magic != IMAGE_DOS_SIGNATURE ||
+        dos.e_lfanew < 0)
         return malformed();
-    const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0 ||
-        !reader.contains(static_cast<std::size_t>(dos->e_lfanew),
-                         sizeof(IMAGE_NT_HEADERS)))
+    IMAGE_NT_HEADERS nt{};
+    if (!reader.copy(static_cast<std::size_t>(dos.e_lfanew), &nt, sizeof(nt)) ||
+        nt.Signature != IMAGE_NT_SIGNATURE ||
+        nt.FileHeader.SizeOfOptionalHeader < sizeof(IMAGE_OPTIONAL_HEADER) ||
+        nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC)
         return malformed();
-    const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE ||
-        nt->FileHeader.SizeOfOptionalHeader < sizeof(IMAGE_OPTIONAL_HEADER) ||
-        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC)
-        return malformed();
-    if (nt->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_IMPORT) {
+    if (nt.OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_IMPORT) {
         result.scanned = true;
         return result;
     }
     const IMAGE_DATA_DIRECTORY directory =
-        nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+        nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     if (!directory.VirtualAddress && !directory.Size) {
         result.scanned = true;
         return result;
@@ -160,12 +167,13 @@ PatchResult patchModuleWithProtection(HMODULE module, void *original,
     if (!directory.VirtualAddress || directory.Size < sizeof(IMAGE_IMPORT_DESCRIPTOR) ||
         !reader.contains(directory.VirtualAddress, directory.Size))
         return malformed();
-    const auto *descriptors = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR *>(
-        base + directory.VirtualAddress);
     const std::size_t descriptorCount = directory.Size / sizeof(IMAGE_IMPORT_DESCRIPTOR);
     for (std::size_t descriptorIndex = 0; descriptorIndex < descriptorCount;
          ++descriptorIndex) {
-        const auto &descriptor = descriptors[descriptorIndex];
+        IMAGE_IMPORT_DESCRIPTOR descriptor{};
+        if (!reader.copy(directory.VirtualAddress + descriptorIndex * sizeof(descriptor),
+                         &descriptor, sizeof(descriptor)))
+            return malformed();
         if (!descriptor.Name) {
             result.scanned = true;
             return result;
@@ -179,8 +187,11 @@ PatchResult patchModuleWithProtection(HMODULE module, void *original,
                 return malformed();
             auto *thunk = reinterpret_cast<IMAGE_THUNK_DATA *>(base + offset);
             auto **slot = reinterpret_cast<void **>(&thunk->u1.Function);
-            // Aligned pointer loads are atomic on the supported Windows hosts.
-            void *value = *reinterpret_cast<void *volatile *>(slot);
+            // Snapshot via a guarded read; a preceding VirtualQuery is not a
+            // guarantee that a third-party component leaves this page readable.
+            void *value = nullptr;
+            if (!reader.copy(offset, &value, sizeof(value)))
+                return malformed();
             if (!value)
                 break;
             if (value == replacement) {

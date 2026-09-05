@@ -2411,14 +2411,11 @@ bool installMenuButtons() {
     if (!g_menuMapToWindow || !g_menuWidth || !g_menuHeight || !g_menuVisible ||
         !g_mainQtWindow || !g_mainNativeWindow || !g_menuParent || !g_menuCount || !g_menuChild)
         return false;
+    new HoudiniChineseButtons::OwnerWatch(QCoreApplication::instance(), []() -> QObject * {
+        ensureMenuButtons();
+        return g_mainQtWindow() ? g_menuButtons.data() : nullptr;
+    });
     g_menuButtonsInstalled = true;
-    ensureMenuButtons();
-    // The main window may not exist during early package loading. This timer
-    // only tracks ownership; the Pair performs its own bounded layout refresh.
-    auto *timer = new QTimer(QCoreApplication::instance());
-    timer->setInterval(1000);
-    QObject::connect(timer, &QTimer::timeout, [] { ensureMenuButtons(); });
-    timer->start();
     return true;
 }
 
@@ -5944,7 +5941,13 @@ HoudiniChineseNotifyUIReady() noexcept {
             !g_hookRegistryReady.load(std::memory_order_acquire)) return FALSE;
         auto *app = QCoreApplication::instance();
         if (!app) return FALSE;
-        return QMetaObject::invokeMethod(app, [app] { scheduleLateLookRecovery(app); },
+        return QMetaObject::invokeMethod(app, [app] {
+            try { scheduleLateLookRecovery(app); }
+            catch (...) {
+                g_lateLookRecovery.state = "exception";
+                g_lateLookRecovery.finished = true;
+            }
+        },
                                         Qt::QueuedConnection) ? TRUE : FALSE;
     } catch (...) { return FALSE; }
 }
