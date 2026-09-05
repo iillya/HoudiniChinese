@@ -1,4 +1,4 @@
-#include "../../source/native_dispatch_hook.h"
+#include "../../source/hooks/native_dispatch_hook.h"
 #include <cassert>
 #include <cstdio>
 
@@ -21,6 +21,18 @@ DWORD protectionOf(void *address) {
     assert(VirtualQuery(address, &info, sizeof(info)) == sizeof(info));
     return info.Protect;
 }
+
+struct DeniedRestoreProtection {
+    inline static unsigned calls = 0;
+    static BOOL change(void *address, SIZE_T size, DWORD protection, DWORD *previous) {
+        if (++calls == 2) {
+            SetLastError(ERROR_ACCESS_DENIED);
+            return FALSE;
+        }
+        return VirtualProtect(address, size, protection, previous);
+    }
+};
+
 int main() {
     // No Detours/trampoline exists: exercise the actual compiled virtual call.
     Label label;
@@ -29,7 +41,10 @@ int main() {
     const DWORD protection = protectionOf(table);
     std::size_t slots = 0;
     assert(dispatch(&label, 5) == 6);
-    assert(HoudiniChineseDispatch::patchVtable(table, target, translatedPaint, original, slots));
+    DWORD restoreError = ERROR_GEN_FAILURE;
+    assert(HoudiniChineseDispatch::patchVtable(
+        table, target, translatedPaint, original, slots, &restoreError));
+    assert(restoreError == ERROR_SUCCESS);
     assert(dispatch(&label, 5) == 106 && calls == 1);
     assert(original(&label, 5) == 6);
     assert(protectionOf(table) == protection);
@@ -64,5 +79,27 @@ int main() {
     DWORD ignored = 0;
     assert(VirtualProtect(table, sizeof(void *), oldProtection, &ignored));
     assert(dispatch(&label, 5) == 6 && calls == 2);
+
+    // A protection-restore error cannot undo a live CAS or clear the original
+    // function that its replacement calls. Exercise actual virtual dispatch
+    // while the controlled failure leaves the fixture's page writable.
+    original = nullptr;
+    restoreError = ERROR_SUCCESS;
+    assert(HoudiniChineseDispatch::detail::patchVtableWithProtection<DeniedRestoreProtection>(
+        table, target, translatedPaint, original, slots, &restoreError));
+    assert(restoreError == ERROR_ACCESS_DENIED);
+    assert(original == target && slots == 2);
+    assert(protectionOf(table) == PAGE_READWRITE);
+    assert(dispatch(&label, 5) == 106 && calls == 3);
+    assert(original(&label, 5) == 6);
+    // The test owns this deliberate fault and restores the real protection.
+    assert(VirtualProtect(table, sizeof(void *), protection, &ignored));
+    assert(HoudiniChineseDispatch::patchVtable(
+        table, target, translatedPaint, original, slots, &restoreError));
+    assert(restoreError == ERROR_SUCCESS && original == target && slots == 2);
+    assert(VirtualProtect(table, sizeof(void *), PAGE_READWRITE, &oldProtection));
+    InterlockedExchangePointer(reinterpret_cast<PVOID volatile *>(table), reinterpret_cast<void *>(target));
+    assert(VirtualProtect(table, sizeof(void *), oldProtection, &ignored));
+    assert(dispatch(&label, 5) == 6 && calls == 3);
     std::puts("Native dispatch fallback tests passed.");
 }

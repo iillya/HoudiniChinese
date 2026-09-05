@@ -89,7 +89,7 @@ def bound_entries(source):
 
 
 def catalog_entries():
-    source = normalized_cpp((ROOT / "source/hook_catalog.h").read_text(encoding="utf-8"))
+    source = normalized_cpp((ROOT / "source/hooks/hook_registry.h").read_text(encoding="utf-8"))
     pattern = (
         r'\bX\(\s*(hooked\w+)\s*,\s*L"([^"]+)"\s*,\s*'
         r'"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*"([^"]+)"\s*,\s*'

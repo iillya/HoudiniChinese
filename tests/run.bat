@@ -17,7 +17,7 @@ if not exist "%QT%\lib\Qt6Core.lib" (
 )
 if not exist "%TESTOUT%" mkdir "%TESTOUT%"
 call "%VCVARS%" >nul
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 set "PATH=%QT%\bin;%PATH%"
 set "PYTHONDONTWRITEBYTECODE=1"
 
@@ -25,7 +25,7 @@ cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /utf-8 ^
    "%ROOT%\tests\cpp\translation_json_test.cpp" ^
    /Fo:"%TESTOUT%\translation_json_test.obj" ^
    /Fe:"%TESTOUT%\translation_json_test.exe"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 set "ROUGH_DICTIONARY_ARG="
 if exist "%ROOT%\translations\drafts\dictionary_rough_zh.json" set ROUGH_DICTIONARY_ARG="%ROOT%\translations\drafts\dictionary_rough_zh.json"
@@ -33,7 +33,7 @@ if exist "%ROOT%\translations\drafts\dictionary_rough_zh.json" set ROUGH_DICTION
    "%ROOT%\translations\dictionary_zh.json" ^
    %ROUGH_DICTIONARY_ARG% ^
    "%ROOT%\translations\templates_zh.json"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 ^
    /DQT_NO_KEYWORDS ^
@@ -42,11 +42,11 @@ cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 
    /Fo:"%TESTOUT%\placeholder_templates_test.obj" ^
    /Fe:"%TESTOUT%\placeholder_templates_test.exe" ^
    /link /LIBPATH:"%QT%\lib" Qt6Core.lib
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 "%TESTOUT%\placeholder_templates_test.exe" ^
    "%ROOT%\translations\templates_zh.json"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 ^
    /DQT_NO_KEYWORDS ^
@@ -55,10 +55,10 @@ cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 
    /Fo:"%TESTOUT%\display_text_test.obj" ^
    /Fe:"%TESTOUT%\display_text_test.exe" ^
    /link /LIBPATH:"%QT%\lib" Qt6Core.lib
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 "%TESTOUT%\display_text_test.exe"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 ^
    /DQT_NO_KEYWORDS ^
@@ -67,19 +67,19 @@ cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 
    /Fo:"%TESTOUT%\translation_lookup_cache_test.obj" ^
    /Fe:"%TESTOUT%\translation_lookup_cache_test.exe" ^
    /link /LIBPATH:"%QT%\lib" Qt6Core.lib
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 "%TESTOUT%\translation_lookup_cache_test.exe"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /utf-8 ^
    "%ROOT%\tests\cpp\runtime_compatibility_test.cpp" ^
    /Fo:"%TESTOUT%\runtime_compatibility_test.obj" ^
    /Fe:"%TESTOUT%\runtime_compatibility_test.exe"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 "%TESTOUT%\runtime_compatibility_test.exe"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 ^
    /DQT_NO_KEYWORDS /DQT_WIDGETS_LIB /DQT_GUI_LIB ^
@@ -88,10 +88,10 @@ cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 
    /Fo:"%TESTOUT%\plugin_config_test.obj" ^
    /Fe:"%TESTOUT%\plugin_config_test.exe" ^
    /link /LIBPATH:"%QT%\lib" Qt6Core.lib Qt6Gui.lib Qt6Widgets.lib Qt6Test.lib
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 "%TESTOUT%\plugin_config_test.exe" -platform offscreen
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 ^
    /DWIN32 /D_WIN32_WINNT=0x0600 /DNOMINMAX /DSTRICT /DWIN32_LEAN_AND_MEAN ^
@@ -102,46 +102,46 @@ cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 
    /Fe:"%TESTOUT%\untranslated_capture_test.exe" ^
    /link /LIBPATH:"%QT%\lib" Qt6Core.lib ^
    user32.lib
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 "%TESTOUT%\untranslated_capture_test.exe"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /utf-8 ^
    "%ROOT%\tests\cpp\native_tree_capture_test.cpp" ^
    /Fo:"%TESTOUT%\native_tree_capture_test.obj" ^
    /Fe:"%TESTOUT%\native_tree_capture_test.exe"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 "%TESTOUT%\native_tree_capture_test.exe"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /utf-8 ^
    "%ROOT%\tests\cpp\native_control_capture_test.cpp" ^
    /Fo:"%TESTOUT%\native_control_capture_test.obj" ^
    /Fe:"%TESTOUT%\native_control_capture_test.exe"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 "%TESTOUT%\native_control_capture_test.exe"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 cl /nologo /MD /O2 /W4 /WX /EHsc /GR /std:c++17 /utf-8 ^
    "%ROOT%\tests\cpp\native_rtti_test.cpp" ^
    /Fo:"%TESTOUT%\native_rtti_test.obj" ^
    /Fe:"%TESTOUT%\native_rtti_test.exe"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 "%TESTOUT%\native_rtti_test.exe"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /utf-8 ^
    "%ROOT%\tests\cpp\quick_text_width_test.cpp" ^
    /Fo:"%TESTOUT%\quick_text_width_test.obj" ^
    /Fe:"%TESTOUT%\quick_text_width_test.exe"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 "%TESTOUT%\quick_text_width_test.exe"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 ^
    /DQT_NO_KEYWORDS ^
@@ -150,10 +150,10 @@ cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 
    /Fo:"%TESTOUT%\rich_text_translation_test.obj" ^
    /Fe:"%TESTOUT%\rich_text_translation_test.exe" ^
    /link /LIBPATH:"%QT%\lib" Qt6Core.lib
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 "%TESTOUT%\rich_text_translation_test.exe"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 ^
    /DWIN32 /D_WIN32_WINNT=0x0600 /DNOMINMAX /DSTRICT /DWIN32_LEAN_AND_MEAN ^
@@ -164,31 +164,35 @@ cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 
    /Fe:"%TESTOUT%\utf8_text_test.exe" ^
    /link /LIBPATH:"%QT%\lib" Qt6Core.lib ^
    user32.lib
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 "%TESTOUT%\utf8_text_test.exe"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 call "%ROOT%\tests\hooks.bat"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 call "%ROOT%\tests\native_dispatch.bat"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 call "%ROOT%\tests\module_scan.bat"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 call "%ROOT%\tests\hook_registry.bat"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 call "%ROOT%\tests\import_hooks.bat"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 call "%ROOT%\tests\diagnostics.bat"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
+call "%ROOT%\tests\text_layout.bat"
+if not "%errorlevel%"=="0" exit /b 1
+call "%ROOT%\tests\display_hooks.bat"
+if not "%errorlevel%"=="0" exit /b 1
 
 python -m unittest discover -s "%ROOT%\tests\python" -p "test_*.py"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 call "%ROOT%\tests\shortcuts.bat"
-if errorlevel 1 exit /b 1
+if not "%errorlevel%"=="0" exit /b 1
 
 call "%ROOT%\tests\buttons.bat"
 exit /b %errorlevel%

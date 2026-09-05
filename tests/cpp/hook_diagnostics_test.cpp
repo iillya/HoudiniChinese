@@ -1,4 +1,4 @@
-#include "../../source/hook_diagnostics.h"
+#include "../../source/hooks/hook_diagnostics.h"
 #include <QtCore/QCoreApplication>
 #include <QtCore/QFile>
 #include <QtCore/QTemporaryDir>

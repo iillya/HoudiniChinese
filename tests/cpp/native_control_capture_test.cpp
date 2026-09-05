@@ -1,4 +1,4 @@
-#include "../../source/native_control_capture.h"
+#include "../../source/capture/native_capture.h"
 
 #include <cassert>
 #include <iostream>

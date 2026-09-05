@@ -1,4 +1,4 @@
-#include "../../source/native_rtti.h"
+#include "../../source/hooks/native_rtti.h"
 
 #include <cassert>
 #include <iostream>

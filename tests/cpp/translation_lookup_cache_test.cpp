@@ -1,7 +1,20 @@
-#include "../../source/translation_lookup_cache.h"
+#include "../../source/translation/display_text.h"
 
 #include <cassert>
 #include <iostream>
+#include <new>
+
+struct FailingOwnedStringCopy final {
+    inline static int copiesUntilFailure = -1;
+
+    QString operator()(const QString &text) const {
+        if (copiesUntilFailure == 0)
+            throw std::bad_alloc();
+        if (copiesUntilFailure > 0)
+            --copiesUntilFailure;
+        return HoudiniChineseLookupCache::detail::OwnedStringCopy{}(text);
+    }
+};
 
 int main() {
     HoudiniChineseLookupCache::DirectMapped<4> cache;
@@ -73,6 +86,41 @@ int main() {
     assert(borrowed.lookup(QStringLiteral("key"), [] {
                return QStringLiteral("resolved again");
            }) == QStringLiteral("resolved again"));
+
+    // Exercise failure during either ownership copy, after a colliding slot
+    // already contains a valid entry. The old key/value must remain usable and
+    // the new key must resolve afresh instead of returning the stale value.
+    for (const int successfulCopies : {0, 1}) {
+        HoudiniChineseLookupCache::DirectMapped<1, FailingOwnedStringCopy>
+            exceptionSafe;
+        FailingOwnedStringCopy::copiesUntilFailure = -1;
+        exceptionSafe.lookup(QStringLiteral("old key"), [] {
+            return QStringLiteral("old value");
+        });
+        FailingOwnedStringCopy::copiesUntilFailure = successfulCopies;
+        bool failed = false;
+        try {
+            exceptionSafe.lookup(QStringLiteral("new key"), [] {
+                return QStringLiteral("new value");
+            });
+        } catch (const std::bad_alloc &) {
+            failed = true;
+        }
+        assert(failed);
+        FailingOwnedStringCopy::copiesUntilFailure = -1;
+        int oldResolutions = 0;
+        assert(exceptionSafe.lookup(QStringLiteral("old key"), [&] {
+                   ++oldResolutions;
+                   return QStringLiteral("unexpected");
+               }) == QStringLiteral("old value"));
+        assert(oldResolutions == 0);
+        int newResolutions = 0;
+        assert(exceptionSafe.lookup(QStringLiteral("new key"), [&] {
+                   ++newResolutions;
+                   return QStringLiteral("new value");
+               }) == QStringLiteral("new value"));
+        assert(newResolutions == 1);
+    }
 
     std::cout << "translation_lookup_cache_test: OK\n";
     return 0;

@@ -18,7 +18,7 @@
 #include <new>
 #include <string>
 
-#include "utf8_text.h"
+#include "../translation/display_text.h"
 
 // Shift+~ one-shot untranslated-string capture. Hook threads only copy misses
 // into a preallocated hash table; JSON parsing, deduplication and disk I/O

@@ -1,4 +1,4 @@
-#include "../../source/runtime_compatibility.h"
+#include "../../source/hooks/hook_lifecycle.h"
 
 #include <cassert>
 #include <iostream>

@@ -1,4 +1,4 @@
-#include "../../source/untranslated_capture.h"
+#include "../../source/capture/untranslated_capture.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QFile>

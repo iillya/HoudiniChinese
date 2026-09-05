@@ -1,4 +1,4 @@
-#include "../../source/quick_text_width.h"
+#include "../../source/translation/quick_text_width.h"
 
 #include <cassert>
 #include <cmath>

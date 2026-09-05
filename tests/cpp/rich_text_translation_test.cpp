@@ -1,4 +1,4 @@
-#include "../../source/rich_text_translation.h"
+#include "../../source/translation/display_text.h"
 
 #include <QtCore/QString>
 

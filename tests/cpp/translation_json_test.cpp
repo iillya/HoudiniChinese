@@ -1,4 +1,4 @@
-#include "../../source/translation_json.h"
+#include "../../source/translation/translation_json.h"
 
 #include <fstream>
 #include <iostream>

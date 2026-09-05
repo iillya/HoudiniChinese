@@ -89,7 +89,7 @@ class PackageAssetTests(unittest.TestCase):
         self.assertFalse((plugin / "capture.enabled").exists())
 
     def test_native_build_uses_the_dynamic_msvc_runtime(self):
-        build_script = (ROOT / "source" / "build.bat").read_text(
+        build_script = (ROOT / "tools" / "build.bat").read_text(
             encoding="utf-8"
         )
         compile_lines = [
@@ -176,7 +176,7 @@ class PackageAssetTests(unittest.TestCase):
         self.assertNotIn("NativeMenuPressState", source)
         self.assertNotIn("hookedUIMenuBarItemHandleEvent", source)
         self.assertNotIn("g_menuEnable", source)
-        buttons = (ROOT / "source" / "menu_buttons.h").read_text(encoding="utf-8")
+        buttons = (ROOT / "source" / "ui" / "menu_buttons.h").read_text(encoding="utf-8")
         self.assertIn("QToolButton::clicked", buttons)
         self.assertIn("Qt::WA_NativeWindow", buttons)
 
@@ -188,10 +188,10 @@ class PackageAssetTests(unittest.TestCase):
 
     def test_one_shot_capture_and_qt_button_actions_are_packaged(self):
         source = (ROOT / "source" / "hook.cpp").read_text(encoding="utf-8")
-        config = (ROOT / "source" / "plugin_config.h").read_text(
+        config = (ROOT / "source" / "ui" / "plugin_config.h").read_text(
             encoding="utf-8"
         )
-        capture = (ROOT / "source" / "untranslated_capture.h").read_text(
+        capture = (ROOT / "source" / "capture" / "untranslated_capture.h").read_text(
             encoding="utf-8"
         )
         for marker in (

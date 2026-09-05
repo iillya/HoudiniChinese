@@ -8,7 +8,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-PREPARE = ROOT / "source" / "prepare_build_output.ps1"
+PREPARE = ROOT / "tools" / "prepare_build_output.ps1"
 
 
 class BuildOutputTests(unittest.TestCase):

@@ -1,4 +1,4 @@
-#include "../../source/import_hook.h"
+#include "../../source/hooks/import_hook.h"
 
 #include <atomic>
 #include <cassert>
@@ -112,6 +112,20 @@ void assertRejectedImageField(HMODULE module, Value *field, Value invalid,
     assert(!result.scanned && result.patched == 0 && result.error == ERROR_BAD_EXE_FORMAT);
 }
 
+template <typename Value>
+void assertRejectedIdentityField(HMODULE module, Value *field, Value invalid) {
+    DWORD previous = 0;
+    assert(VirtualProtect(field, sizeof(Value), PAGE_READWRITE, &previous));
+    const Value saved = *field;
+    *field = invalid;
+    HoudiniChineseImports::ModuleIdentity identity{1, 2, 3};
+    const bool accepted = HoudiniChineseImports::readModuleIdentity(module, identity);
+    *field = saved;
+    DWORD ignored = 0;
+    assert(VirtualProtect(field, sizeof(Value), previous, &ignored));
+    assert(!accepted && identity.base == 0 && identity.size == 0 && identity.timestamp == 0);
+}
+
 } // namespace
 
 int main() {
@@ -143,8 +157,35 @@ int main() {
     assert(absentImport.complete() && absentImport.matched == 0 && absentImport.patched == 0);
 
     auto *emptyBase = reinterpret_cast<unsigned char *>(noImports);
-    const auto *emptyDos = reinterpret_cast<const IMAGE_DOS_HEADER *>(emptyBase);
+    auto *emptyDos = reinterpret_cast<IMAGE_DOS_HEADER *>(emptyBase);
     auto *emptyNt = reinterpret_cast<IMAGE_NT_HEADERS *>(emptyBase + emptyDos->e_lfanew);
+
+    HoudiniChineseImports::ModuleIdentity identity;
+    assert(HoudiniChineseImports::readModuleIdentity(noImports, identity));
+    assert(identity.base == reinterpret_cast<std::uintptr_t>(noImports));
+    assert(identity.size == emptyNt->OptionalHeader.SizeOfImage);
+    assert(identity.timestamp == emptyNt->FileHeader.TimeDateStamp);
+    assert(!HoudiniChineseImports::readModuleIdentity(interior, identity));
+    assert(identity.base == 0 && identity.size == 0 && identity.timestamp == 0);
+    assert(!HoudiniChineseImports::readModuleIdentity(nullptr, identity));
+    assertRejectedIdentityField(noImports, &emptyDos->e_lfanew, LONG{0x7fffffff});
+    assertRejectedIdentityField(noImports, &emptyDos->e_magic, WORD{0});
+    assertRejectedIdentityField(noImports, &emptyNt->Signature, DWORD{0});
+    assertRejectedIdentityField(noImports, &emptyNt->OptionalHeader.Magic, WORD{0});
+
+    // A third-party image with protected headers cannot crash the GUI scanner.
+    // Keep this owned, import-free fixture idle and restore each page before
+    // assertions or any subsequent loader activity.
+    for (DWORD blocked : {DWORD{PAGE_NOACCESS}, DWORD{PAGE_READONLY | PAGE_GUARD}}) {
+        DWORD previous = 0;
+        assert(VirtualProtect(emptyBase, sizeof(IMAGE_DOS_HEADER), blocked, &previous));
+        const bool accepted = HoudiniChineseImports::readModuleIdentity(noImports, identity);
+        DWORD ignored = 0;
+        assert(VirtualProtect(emptyBase, sizeof(IMAGE_DOS_HEADER), previous, &ignored));
+        assert(!accepted && identity.base == 0);
+        assert(HoudiniChineseImports::readModuleIdentity(noImports, identity));
+    }
+
     auto *emptyDirectory = &emptyNt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     assertRejectedImageField(noImports, emptyDirectory,
         IMAGE_DATA_DIRECTORY{0xfffffff0u, 64u}, source, replacement);

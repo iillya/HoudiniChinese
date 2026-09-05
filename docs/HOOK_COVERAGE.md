@@ -10,7 +10,7 @@
 
 ## 79 个入口的清单职责
 
-`source/hook_catalog.h` 是当前实际 replacement handler 的静态清单，包含 65 个普通函数和由两个原生宏生成的 14 个函数。每个重载各占一项，普通 `GetProcAddress` 访问器不算 Hook。
+`source/hooks/hook_registry.h` 是当前实际 replacement handler 的静态清单，包含 65 个普通函数和由两个原生宏生成的 14 个函数。每个重载各占一项，普通 `GetProcAddress` 访问器不算 Hook。
 
 每项记录实际 handler 标识、目标 DLL、完整导出符号、功能范围、角色、声明的安装策略和回归场景。`HookId` 与 `kHookSpecs` 使用相同顺序；新增或删除 handler 必须同步更新清单和对应场景。
 
@@ -108,7 +108,10 @@ hc["stop"]()
 扫描；完全相同的模块在两次快照之间卸载并重载，无法仅凭轮询可靠识别。
 
 
-## 本轮后台验证记录
+## 管理层初版后台验证记录（历史）
+
+后续本体审核、统一临时布局、异常恢复及性能结果见
+[2026-09-05 本体审核](CODE_AUDIT_2026-09-05.md)。以下记录对应管理层初版测试包。
 
 - 完整 `tests/run.bat` 的原有测试及新增模块扫描、注册表、真实 DLL 导入测试通过；
   Python 共 25 项通过。新增报告序列化/原子写入测试 `tests/diagnostics.bat` 也单独通过，

@@ -1,5 +1,5 @@
-#include "../../source/plugin_config.h"
-#include "../../source/hotkey_settings.h"
+#include "../../source/ui/plugin_config.h"
+#include "../../source/ui/hotkey_settings.h"
 
 #include <QtCore/QFile>
 #include <QtCore/QSettings>

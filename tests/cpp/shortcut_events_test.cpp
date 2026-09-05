@@ -1,4 +1,4 @@
-#include "../../source/shortcut_events.h"
+#include "../../source/ui/input_events.h"
 
 #include <QtGui/QShortcut>
 #include <QtTest/QTest>

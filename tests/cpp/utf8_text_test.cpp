@@ -1,4 +1,4 @@
-#include "../../source/utf8_text.h"
+#include "../../source/translation/display_text.h"
 
 #include <iostream>
 #include <string>

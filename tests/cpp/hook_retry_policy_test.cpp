@@ -1,4 +1,4 @@
-#include "../../source/hook_retry_policy.h"
+#include "../../source/hooks/hook_lifecycle.h"
 #include <cassert>
 #include <cstdio>
 

@@ -33,6 +33,7 @@
 
 # Build intermediates / output
 build/
+dist/
 
 # Regenerable Houdini UI inventories. Reviewed drafts remain tracked separately.
 translations/inventory/

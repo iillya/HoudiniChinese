@@ -1,4 +1,4 @@
-#include "../../source/module_scan_state.h"
+#include "../../source/hooks/hook_lifecycle.h"
 #include <cassert>
 #include <cstdio>
 #include <limits>
@@ -96,6 +96,34 @@ int main() {
     state.reconcile(std::vector<ModuleKey>{});
     assert(state.size() == 0);
     assert(state.needsScan(newTimestamp, 3, 1000005));
+
+    // An unreadable image must neither clear its saved state nor block a new,
+    // readable importer from being scanned in the same successful enumeration.
+    ModuleScanState partial;
+    partial.recordResult(initial, 2, true, 0);
+    partial.recordResult(late, 2, false, 0);
+    const ModuleKey newest{0x300000, 0x5000, 300};
+    std::unordered_set<std::uintptr_t> present{initial.base, late.base, newest.base};
+    partial.reconcile(std::vector<ModuleKey>{newest}, present);
+    assert(partial.size() == 2);
+    assert(!partial.needsScan(initial, 2, 100));
+    assert(!partial.needsScan(late, 2, 100));
+    assert(partial.needsScan(late, 2, 5000));
+    assert(partial.needsScan(newest, 2, 100));
+    partial.recordResult(newest, 2, true, 100);
+    assert(!partial.needsScan(newest, 2, 101));
+    // Recovering metadata confirms a new identity and invalidates old success.
+    partial.reconcile(std::vector<ModuleKey>{newTimestamp, newest}, present);
+    assert(partial.size() == 2);
+    assert(partial.needsScan(newTimestamp, 2, 101));
+    assert(!partial.needsScan(late, 2, 101));
+    partial.recordResult(newTimestamp, 2, true, 101);
+    present.erase(late.base);
+    partial.reconcile(std::vector<ModuleKey>{newTimestamp, newest}, present);
+    assert(partial.size() == 2);
+    assert(partial.needsScan(late, 2, 101));
+    partial.reconcile(std::vector<ModuleKey>{}, {});
+    assert(partial.size() == 0);
 
     // Saturation avoids a wrapped deadline turning into an immediate retry.
     const std::uint64_t maximum =

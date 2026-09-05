@@ -23,7 +23,6 @@
 #include <QtGui/QFontMetrics>
 #include <QtGui/QFontMetricsF>
 #include <QtGui/QTextOption>
-#include <QtGui/QColor>
 #include <QtGui/QStaticText>
 #include <QtGui/QTextLayout>
 #include <QtGui/QTextCursor>
@@ -68,31 +67,32 @@
 #include <psapi.h>
 #include <tlhelp32.h>
 
-#include "hook_lifecycle.h"
-#include "display_text.h"
-#include "hotkey_settings.h"
-#include "menu_buttons.h"
-#include "menu_row_anchor.h"
-#include "native_control_capture.h"
-#include "editor_focus.h"
-#include "hook_retry_policy.h"
-#include "hook_registry.h"
-#include "hook_diagnostics.h"
-#include "import_hook.h"
-#include "module_scan_state.h"
-#include "shortcut_events.h"
-#include "native_dispatch_hook.h"
-#include "native_rtti.h"
-#include "native_tree_capture.h"
-#include "plugin_config.h"
-#include "quick_text_width.h"
-#include "rich_text_translation.h"
-#include "translation_json.h"
-#include "placeholder_templates.h"
-#include "runtime_compatibility.h"
-#include "translation_lookup_cache.h"
-#include "untranslated_capture.h"
-#include "utf8_text.h"
+#include "hooks/hook_lifecycle.h"
+#include "translation/display_text.h"
+#include "translation/display_text_layout.h"
+#include "ui/hotkey_settings.h"
+#include "ui/menu_buttons.h"
+
+#include "capture/native_capture.h"
+#include "ui/input_events.h"
+
+#include "hooks/hook_registry.h"
+#include "hooks/hook_diagnostics.h"
+#include "hooks/import_hook.h"
+
+
+#include "hooks/native_dispatch_hook.h"
+#include "hooks/native_rtti.h"
+
+#include "ui/plugin_config.h"
+#include "translation/quick_text_width.h"
+
+#include "translation/translation_json.h"
+#include "translation/placeholder_templates.h"
+
+
+#include "capture/untranslated_capture.h"
+
 #include "detours/detours.h"
 
 #include <UT/UT_HDKVersion.h>
@@ -137,6 +137,10 @@ HoudiniChinesePlaceholders::Catalog g_placeholderTemplates;
 thread_local HoudiniChineseLookupCache::DirectMapped<> g_lookupCache;
 std::atomic_bool g_enabled{true};
 std::atomic_bool g_dictionaryReady{false};
+bool displayWorkRequested() noexcept {
+    return g_enabled.load(std::memory_order_acquire) ||
+           HoudiniChineseCapture::isEnabled();
+}
 thread_local bool g_inDisplayTranslation = false;
 struct DisplayTranslationGuard final {
     const bool previous = g_inDisplayTranslation;
@@ -790,6 +794,10 @@ qreal cjkPadF(const QFontMetricsF *fm) {
 
 int hookedFontHAdv(const QFontMetrics *fm, const QString &text, int len) {
     HC_OBSERVE(hookedFontHAdv);
+    // Prefix lengths are source-string offsets (cursor/partial measurement).
+    // A whole-string translation cannot preserve those offsets.
+    if (len >= 0 && len < text.size())
+        return g_fmHAdv ? g_fmHAdv(fm, text, len) : 0;
     QString t = text;
     QString tr = measureText(text);
     if (!tr.isEmpty())
@@ -884,6 +892,8 @@ void *hookedFontElide(const QFontMetrics *fm, QString *result,
 
 qreal hookedFontFHAdv(const QFontMetricsF *fm, const QString &text, int len) {
     HC_OBSERVE(hookedFontFHAdv);
+    if (len >= 0 && len < text.size())
+        return g_fmfHAdv ? g_fmfHAdv(fm, text, len) : 0;
     QString t = text;
     QString tr = measureText(text);
     if (!tr.isEmpty())
@@ -1035,33 +1045,20 @@ void hookedQTextLayoutDraw(const QTextLayout *self, QPainter *painter,
         return;
     // Selection ranges use offsets in the source string. Translating a selected
     // layout could invalidate those ranges, so preserve it verbatim.
-    if (!selections.isEmpty()) {
+    if (!selections.isEmpty() || !HoudiniChineseTextLayout::canTranslate(self)) {
         g_qtextLayoutDraw(self, painter, pos, selections, clip);
         return;
     }
 
     const QString source = self->text();
-    const QString translated = displayTranslation(source);
+    const QString translated = displayTranslationForDevice(painter->device(), source);
     if (translated.isEmpty()) {
         g_qtextLayoutDraw(self, painter, pos, selections, clip);
         return;
     }
-    QTextLayout layout(translated, self->font(), painter->device());
-    layout.setTextOption(self->textOption());
-    layout.beginLayout();
-    const int sourceLineCount = (std::max)(1, self->lineCount());
-    for (int i = 0; i < sourceLineCount; ++i) {
-        QTextLine line = layout.createLine();
-        if (!line.isValid())
-            break;
-        if (i < self->lineCount()) {
-            const QTextLine sourceLine = self->lineAt(i);
-            line.setLineWidth(sourceLine.width());
-            line.setPosition(sourceLine.position());
-        }
-    }
-    layout.endLayout();
-    g_qtextLayoutDraw(&layout, painter, pos, {}, clip);
+    auto layout = HoudiniChineseTextLayout::makeDisplayLayout(
+        self, translated, painter->device());
+    g_qtextLayoutDraw(layout ? layout.get() : self, painter, pos, {}, clip);
 }
 
 void hookedDrawPoint(QPainter *p, const QPoint &pt, const QString &text) {
@@ -1167,6 +1164,13 @@ void hookedGraphicsTextPaint(QGraphicsTextItem *self, QPainter *painter,
             g_graphicsTextPaint(self, painter, option, widget);
         return;
     }
+    if (self->textInteractionFlags().testFlag(Qt::TextEditable)) {
+        // The inner QTextLayout/QPainter paths must also leave editor content
+        // untouched, including when this graphics item does not have focus.
+        DisplayTranslationGuard guard;
+        g_graphicsTextPaint(self, painter, option, widget);
+        return;
+    }
     const QString display = displayTranslation(self->toPlainText());
     if (display.isEmpty()) {
         g_graphicsTextPaint(self, painter, option, widget);
@@ -1197,7 +1201,7 @@ void hookedDrawStaticText(QPainter *p, const QPointF &pos,
         return;
     }
     const QString original = st.text();
-    const QString tr = displayTranslation(original);
+    const QString tr = displayTranslationForDevice(p->device(), original);
     if (tr.isEmpty()) {
         g_drawStaticTextPF(p, pos, st);
         return;
@@ -1420,7 +1424,12 @@ bool installStyleItemTextHook() {
         reinterpret_cast<PVOID volatile *>(slot),
         reinterpret_cast<void *>(&hookedStyleDrawItemText), expected);
     DWORD ignored = 0;
-    VirtualProtect(slot, sizeof(void *), oldProtection, &ignored);
+    if (!VirtualProtect(slot, sizeof(void *), oldProtection, &ignored)) {
+        auto &record = g_hookRegistry.record(HoudiniChineseHooks::HookId::hookedStyleDrawItemText);
+        const DWORD error = GetLastError();
+        record.lastError = error ? error : ERROR_GEN_FAILURE;
+        record.errorStage = "vtable_protection_restore";
+    }
     if (observed != expected)
         return observed == reinterpret_cast<void *>(&hookedStyleDrawItemText);
     FlushInstructionCache(GetCurrentProcess(), slot, sizeof(void *));
@@ -1629,9 +1638,16 @@ bool resolveAndAttachNativeVirtualHook(HMODULE module, const char *symbol,
     // Allocate bookkeeping before publishing the vtable replacement.
     // An allocation failure must not leave imports permanently unregistered.
     g_nativeDispatchImports.reserve(g_nativeDispatchImports.size() + 1);
+    DWORD restoreError = ERROR_SUCCESS;
     const bool virtualInstalled = HoudiniChineseDispatch::patchVtable(
-        table, target, replacement, original, g_hookSlotCount);
+        table, target, replacement, original, g_hookSlotCount, &restoreError);
     g_hookRegistry.virtualResult(target, virtualInstalled);
+    if (restoreError) {
+        g_hookRegistry.forTarget(reinterpret_cast<void *>(target), [restoreError](auto &record) {
+            record.lastError = restoreError;
+            record.errorStage = "vtable_protection_restore";
+        });
+    }
     if (!virtualInstalled)
         return false;
     const NativeDispatchImport entry{reinterpret_cast<void *>(target),
@@ -2247,8 +2263,7 @@ QPointer<HoudiniChineseButtons::Pair> g_menuButtons;
 void updateMenuButtonState() {
     if (g_menuButtons) {
         g_menuButtons->setState(g_enabled.load(std::memory_order_acquire),
-            g_dictionaryReady.load(std::memory_order_acquire),
-            g_toggleShortcut.toString(QKeySequence::NativeText));
+            g_dictionaryReady.load(std::memory_order_acquire));
     }
 }
 
@@ -2729,57 +2744,6 @@ QString displayQuickSceneGraphTranslation(const QString &text) {
     return displayQuickLabelTranslation(text);
 }
 
-std::unique_ptr<QTextLayout> makeQuickDisplayLayout(const QTextLayout *source,
-                                                    const QString &text) {
-    if (!source || text.isEmpty())
-        return {};
-
-    auto result = std::make_unique<QTextLayout>(text, source->font());
-    result->setTextOption(source->textOption());
-    result->setCacheEnabled(source->cacheEnabled());
-
-    const QList<QTextLayout::FormatRange> formats = source->formats();
-    if (formats.size() == 1) {
-        QTextLayout::FormatRange format = formats.constFirst();
-        format.start = 0;
-        format.length = text.size();
-        result->setFormats({format});
-    }
-
-    result->beginLayout();
-    const int sourceLineCount = (std::max)(1, source->lineCount());
-    for (int index = 0; index < sourceLineCount; ++index) {
-        QTextLine line = result->createLine();
-        if (!line.isValid())
-            break;
-        if (source->lineCount() <= 0)
-            continue;
-        const QTextLine original =
-            source->lineAt((std::min)(index, source->lineCount() - 1));
-        const qreal sourceWidth =
-            original.width() > 0.0
-                ? original.width()
-                : (std::max)(qreal{1.0}, original.naturalTextWidth());
-        const bool contentSized =
-            sourceWidth <= original.naturalTextWidth() + 1.0;
-        if (contentSized)
-            line.setLineWidth(1000000.0);
-        const qreal width =
-            contentSized ? (std::max)(qreal{1.0}, line.naturalTextWidth())
-                         : sourceWidth;
-        line.setLineWidth(width);
-        line.setPosition(original.position());
-    }
-    result->endLayout();
-
-    if (result->lineCount() == 0)
-        return {};
-    const QTextLine last = result->lineAt(result->lineCount() - 1);
-    if (last.textStart() + last.textLength() < text.size())
-        return {};
-    return result;
-}
-
 void __fastcall hookedQSGInlineAddTextLayout(void *node, QPointF position,
                                              QTextLayout *layout,
                                              int selectionStart,
@@ -2793,20 +2757,12 @@ void __fastcall hookedQSGInlineAddTextLayout(void *node, QPointF position,
         layout && lineStart == 0 &&
         (lineCount == -1 || lineCount == layout->lineCount());
     const bool selected = selectionStart != -1 || selectionCount != -1;
-    const QList<QTextLayout::FormatRange> formats =
-        layout ? layout->formats() : QList<QTextLayout::FormatRange>{};
-    const bool unsafeFormats =
-        layout && (formats.size() > 1 ||
-                   (formats.size() == 1 &&
-                    (formats.constFirst().start != 0 ||
-                     formats.constFirst().length < layout->text().size())));
-    const bool preedit = layout && !layout->preeditAreaText().isEmpty();
-
-    if (layout && wholeLayout && !selected && !unsafeFormats && !preedit) {
+    if (layout && wholeLayout && !selected &&
+        HoudiniChineseTextLayout::canTranslate(layout)) {
         const QString translated =
             displayQuickSceneGraphTranslation(layout->text());
         if (!translated.isEmpty()) {
-            auto display = makeQuickDisplayLayout(layout, translated);
+            auto display = HoudiniChineseTextLayout::makeDisplayLayout(layout, translated);
             if (display) {
                 g_qsgInlineAddTextLayout(
                     node, position, display.get(), selectionStart,
@@ -3048,7 +3004,9 @@ struct NativeTranslatedTextRange final {
 bool translatedUtf8TextRange(const char *begin, const char *end,
                              bool allowHoudiniUiText,
                              NativeTranslatedTextRange &result) {
-    if (!begin)
+    // Bypass decoding/allocation when both display translation and explicit
+    // capture are off. Capture still receives native strings in English mode.
+    if (!displayWorkRequested() || !begin)
         return false;
     std::size_t length = 0;
     if (end) {
@@ -3577,7 +3535,7 @@ void installStaticTextHooks() {
 // 几何前替换成中文。本质与八猴 Font::CompiledString 同类 —— 节点文字的 hook 点。
 // ---------------------------------------------------------------------------
 std::string translateTextToUtf8(const char *text) {
-    if (!text || !*text)
+    if (!displayWorkRequested() || !text || !*text)
         return {};
     const QString q = QString::fromUtf8(text);
     const QString t = displayTranslation(q);
@@ -3696,6 +3654,8 @@ QString utf8RangeToQString(const char *begin, const char *end) {
 }
 
 std::string translateTextRangeToUtf8(const char *begin, const char *end) {
+    if (!displayWorkRequested())
+        return {};
     const QString source = utf8RangeToQString(begin, end);
     if (source.isEmpty())
         return {};
@@ -4059,26 +4019,10 @@ void patchKnownImportsInModule(HMODULE module) {
 }
 
 bool moduleScanKey(HMODULE module, HoudiniChineseHooks::ModuleKey &key) {
-    HMODULE held = nullptr;
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
-                            reinterpret_cast<LPCWSTR>(module), &held))
+    HoudiniChineseImports::ModuleIdentity identity;
+    if (!HoudiniChineseImports::readModuleIdentity(module, identity))
         return false;
-    struct Reference { HMODULE module; ~Reference() { FreeLibrary(module); } } reference{held};
-    MODULEINFO info{};
-    if (!GetModuleInformation(GetCurrentProcess(), held, &info, sizeof(info)) ||
-        info.SizeOfImage < sizeof(IMAGE_DOS_HEADER))
-        return false;
-    const auto *base = reinterpret_cast<const unsigned char *>(held);
-    const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < 0 ||
-        static_cast<std::size_t>(dos->e_lfanew) > info.SizeOfImage ||
-        sizeof(IMAGE_NT_HEADERS) > info.SizeOfImage - static_cast<std::size_t>(dos->e_lfanew))
-        return false;
-    const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS *>(base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE)
-        return false;
-    key = {reinterpret_cast<std::uintptr_t>(held), info.SizeOfImage,
-           nt->FileHeader.TimeDateStamp};
+    key = {identity.base, identity.size, identity.timestamp};
     return true;
 }
 
@@ -4095,17 +4039,18 @@ void patchNewImportModules() {
         return;
     std::vector<HoudiniChineseHooks::ModuleKey> keys;
     keys.reserve(modules.size());
+    std::unordered_set<std::uintptr_t> presentBases;
+    presentBases.reserve(modules.size());
     for (HMODULE module : modules) {
+        presentBases.insert(reinterpret_cast<std::uintptr_t>(module));
         HoudiniChineseHooks::ModuleKey key;
         if (!moduleScanKey(module, key))
-            return; // Retry a coherent snapshot later, keeping current state.
+            continue; // An unreadable third-party image must not block others.
         keys.push_back(key);
     }
-    g_moduleScanState.reconcile(keys);
-    g_hookRegistry.forgetAbsentImporters([&keys](std::uintptr_t base) {
-        return std::any_of(keys.begin(), keys.end(), [base](const auto &key) {
-            return key.base == base;
-        });
+    g_moduleScanState.reconcile(keys, presentBases);
+    g_hookRegistry.forgetAbsentImporters([&presentBases](std::uintptr_t base) {
+        return presentBases.find(base) != presentBases.end();
     });
     const auto now = GetTickCount64();
     for (const auto &key : keys) {
@@ -5636,8 +5581,9 @@ void runOnGuiThread(QApplication *app) {
 DWORD workerMain() {
     hookLog("worker: starting, waiting for QApplication");
     // A plug-in linked to one HDK must never patch a process with a different
-    // ABI. Package release filtering handles normal installs; this exact check
-    // also covers ABI-breaking daily builds inside the same X.Y release.
+    // ABI. This checks the HDK API identifier and the full Qt version. The HDK
+    // identifier can span several daily builds; private interfaces still need
+    // per-build validation even when this public ABI check succeeds.
     if (!isCompatibleRuntime())
         return 1;
     // Hooks remain installed for the process lifetime. Pin this DLL so a host

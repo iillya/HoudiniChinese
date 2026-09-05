@@ -62,23 +62,28 @@ Documents\houdiniX.Y\packages\
 编译并验证显示、菜单按钮及快捷键，构建成功不等于运行兼容。Qt 5 构建不兼容。
 
 每个生成包的 `enable` 表达式只允许目标 `major.minor` 版本加载。即使同一
-版本系列的日常构建发生 HDK ABI 变化，DLL 内的精确 API 校验也会阻止 Hook。
+版本系列的日常构建使用不同 HDK API 标识，DLL 内的 API 校验也会阻止 Hook。
+HDK API 标识可能跨多个日常构建保持相同，不能等同于完整 Houdini 构建号；
+同 API、同 Qt 也不保证私有接口兼容，仍须逐个目标构建验证。
 Qt 私有布局接口还要求运行时版本与编译 SDK 完全一致。私有符号按能力逐项
 解析；某项符号不存在时只关闭相应显示能力。
 
 ## 从源码构建
 
 安装 Visual Studio 2022 C++ Build Tools，并准备与目标 Houdini 完全匹配的
-Qt 6 x64 MSVC SDK，然后运行 `source\build.bat`。脚本会自动读取 Houdini
+Qt 6 x64 MSVC SDK，然后运行 `tools\build.bat`。脚本会自动读取 Houdini
 版本和 Qt DLL 版本；也可用 `HFS` 与 `QT6_BASELINE` 显式选择目标。可发布
-内容位于 `build\out\package\`；同级 DLL 只是构建产物。
+安装压缩包位于 `dist\HoudiniChinese-Houdini-完整版本号.zip`，例如
+`dist\HoudiniChinese-Houdini-22.0.368.zip`。解压后将其中的 JSON 和
+`HoudiniChinese` 文件夹复制到 Houdini 的 `packages` 目录。
+`build\out\package\` 保留未压缩的测试暂存包，同级 DLL 只是构建产物。
 
 构建输出目录带有专用归属标记。无论默认、矩阵还是自定义输出，已有非空目录
 都必须带有正确归属标记；新目录或空目录可以直接使用。清理仅针对已校验输出
 下的生成文件，并拒绝链接和目录联接。仓库内的输出只能放在 `build` 的子目录，
 不能将项目根目录、源码目录或磁盘根目录作为输出。
 
-本机装有多个 Houdini 版本时，运行 `source\build_matrix.ps1`。脚本会为每个
+本机装有多个 Houdini 版本时，运行 `tools\build_matrix.ps1`。脚本会为每个
 检测到的 Qt 6 HDK 建立独立输出目录，并跳过缺少匹配 Qt SDK 的版本。由于
 HDK ABI 可以在版本间变化，多版本兼容采用“每版本单独二进制”，不生成一个
 跨版本通用 DLL。
@@ -86,13 +91,21 @@ HDK ABI 可以在版本间变化，多版本兼容采用“每版本单独二进
 开发目录按职责划分：
 
 ```text
-source\                 C++ 插件源码和第三方 Detours 源码
-package\                Houdini Package 配置与菜单资源
-tools\                  Package 配置生成工具
-tests\                  C++ 与 Python 回归测试
-translations\           正式词典
-translations\drafts\    可选翻译草稿（默认不打包）
-build\                  编译、测试及本地工具运行环境（Git 忽略）
+source\
+    hook.cpp             插件入口、显示适配与模块协调
+    translation\         查词、缓存、模板、编码与临时显示布局
+    hooks\               Hook 清单、安装、诊断、模块扫描及兼容性
+    ui\                  按钮、快捷键、设置与编辑焦点保护
+    capture\             显式未翻译词条采集
+    detours\             第三方挂接核心及许可证
+tools\                   构建、打包与诊断工具；build.bat 为编译入口
+package\                 Houdini Package 配置与菜单资源
+tests\                   C++、Python 回归测试及性能微基准
+docs\                    设计说明与审核报告
+translations\            正式词典
+    drafts\              可选翻译草稿（默认不打包）
+build\                   编译、测试及本地工具运行环境（Git 忽略）
+dist\                    按 Houdini 完整版本区分的安装压缩包（Git 忽略）
 ```
 
 运行 `tests\run.bat` 可执行全部现存 C++/Python 回归测试，包括离屏 Qt 按钮、
@@ -102,17 +115,21 @@ build\                  编译、测试及本地工具运行环境（Git 忽略�
 ## 模块职责
 
 - `hook.cpp`：加载宿主能力、注册文字 Hook、协调语言切换与刷新。
-- `display_text.h`、`translation_json.h`、`placeholder_templates.h`、
-  `translation_lookup_cache.h`：词条读取、显示文本处理、模板匹配与查找缓存。
-- `native_dispatch_hook.h`、`native_rtti.h`、`runtime_compatibility.h`：
-  原生调用入口、类型边界和运行环境校验。
-- `hook_retry_policy.h`：限制 Hook 安装失败后的重试次数与频率。
-- `editor_focus.h`：跟踪输入控件焦点，避免翻译用户正在编辑的内容。
-- `menu_buttons.h`、`menu_row_anchor.h`：Qt 按钮交互与原生菜单行位置读取。
+- `translation/display_text.h`：UTF-8、显示文本处理、富文本翻译与查词缓存。
+- `translation/translation_json.h`、`placeholder_templates.h`：词典解析与模板匹配。
+- `display_text_layout.h`：Qt 与 Qt Quick 共用的临时显示布局，保留全文统一格式，
+  保护选择/编辑偏移；固定空间容纳不了完整译文时使用原布局，避免丢失尾字。
+- `hooks/hook_registry.h`、`hook_diagnostics.h`：入口清单、运行状态及诊断报告。
+- `hooks/hook_lifecycle.h`：启动策略、模块扫描、失败重试和运行环境校验。
+- `hooks/import_hook.h`、`native_dispatch_hook.h`、`native_rtti.h`：
+  导入表、虚表挂接与原生类型检查。
+- `detours/`：保留当前进程内挂接需要的核心、指令搬移、模块查询源码和许可证；
+  不包含本插件未使用的进程创建、离线映像修改及其他架构离线反汇编入口。
+- `ui/input_events.h`：编辑焦点保护及快捷键按下、重复、释放事件。
+- `ui/menu_buttons.h`：Qt 按钮交互与原生菜单行位置读取。
 - `plugin_config.h`、`hotkey_settings.h`：统一 INI 配置和快捷键设置窗口。
-- `shortcut_events.h`：处理快捷键占用、按下、重复和释放事件。
-- `untranslated_capture.h`、`native_tree_capture.h`、`native_control_capture.h`：
-  一次性未翻译文本采集。
+- `capture/untranslated_capture.h`、`native_capture.h`：
+  一次性词条采集、保存及原生控件与树的遍历。
 - `build.bat`、`build_matrix.ps1`、`prepare_build_output.ps1`：单目标构建、
   多目标调度和生成目录的安全清理。
 
@@ -165,7 +182,7 @@ shortcut=F3
 
 ## Hook 清单、运行状态与覆盖验证
 
-当前管理层用 `source/hook_catalog.h` 统一登记全部 79 个绘制、测量、上下文及采集入口，
+当前管理层用 `source/hooks/hook_registry.h` 统一登记全部 79 个绘制、测量、上下文及采集入口，
 保留原有重载和备用路径。导入表扫描分别记录新挂接、已挂接、零匹配和错误；
 安装异常按安装组隔离，失败不会直接中断后续安装组。启动后每两秒检查，满一分钟
 改为每十五秒检查，整个会话持续处理新增模块、新注册入口和失败待办。

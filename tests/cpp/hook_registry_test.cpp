@@ -1,4 +1,4 @@
-#include "../../source/hook_registry.h"
+#include "../../source/hooks/hook_registry.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>

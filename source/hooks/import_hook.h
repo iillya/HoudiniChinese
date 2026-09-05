@@ -72,6 +72,17 @@ public:
         return true;
     }
 
+    // Copy metadata instead of dereferencing it after VirtualQuery: another
+    // component can change a page's protection between the check and the read.
+    bool copy(std::size_t offset, void *destination, std::size_t length) noexcept {
+        if (!destination || !contains(offset, length))
+            return false;
+        SIZE_T copied = 0;
+        return ReadProcessMemory(GetCurrentProcess(),
+                   reinterpret_cast<const void *>(base_ + offset),
+                   destination, length, &copied) && copied == length;
+    }
+
 private:
     std::uintptr_t base_;
     std::size_t size_;
@@ -205,6 +216,44 @@ PatchResult patchModuleWithProtection(HMODULE module, void *original,
 }
 
 } // namespace detail
+
+struct ModuleIdentity final {
+    std::uintptr_t base = 0;
+    std::uint32_t size = 0;
+    std::uint32_t timestamp = 0;
+};
+
+// A complete module enumeration can contain an image whose headers were
+// protected or damaged by a third-party component. Such an image is unknown,
+// not an unload notification, and must not prevent other modules being scanned.
+inline bool readModuleIdentity(HMODULE module, ModuleIdentity &identity) noexcept {
+    identity = {};
+    if (!module)
+        return false;
+    detail::ModuleReference held;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                            reinterpret_cast<LPCWSTR>(module), &held.value) ||
+        held.value != module)
+        return false;
+    MODULEINFO info{};
+    if (!GetModuleInformation(GetCurrentProcess(), held.value, &info, sizeof(info)) ||
+        info.lpBaseOfDll != module || info.SizeOfImage < sizeof(IMAGE_DOS_HEADER))
+        return false;
+    detail::ImageReader reader(module, info.SizeOfImage);
+    IMAGE_DOS_HEADER dos{};
+    if (!reader.copy(0, &dos, sizeof(dos)) || dos.e_magic != IMAGE_DOS_SIGNATURE ||
+        dos.e_lfanew < 0)
+        return false;
+    IMAGE_NT_HEADERS nt{};
+    if (!reader.copy(static_cast<std::size_t>(dos.e_lfanew), &nt, sizeof(nt)) ||
+        nt.Signature != IMAGE_NT_SIGNATURE ||
+        nt.FileHeader.SizeOfOptionalHeader < sizeof(IMAGE_OPTIONAL_HEADER) ||
+        nt.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR_MAGIC)
+        return false;
+    identity = {reinterpret_cast<std::uintptr_t>(module), info.SizeOfImage,
+                nt.FileHeader.TimeDateStamp};
+    return true;
+}
 
 inline PatchResult patchModule(HMODULE module, void *original, void *replacement) {
     return detail::patchModuleWithProtection<detail::PageProtection>(

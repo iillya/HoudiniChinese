@@ -1,8 +1,8 @@
-#include "../../source/menu_buttons.h"
-#include "../../source/editor_focus.h"
+#include "../../source/ui/menu_buttons.h"
+#include "../../source/ui/input_events.h"
 #include <QtTest/QTest>
-#include "../../source/menu_row_anchor.h"
-#include "../../source/native_rtti.h"
+
+#include "../../source/hooks/native_rtti.h"
 #include <memory>
 #include <vector>
 #include <cassert>
@@ -118,14 +118,14 @@ int main(int argc, char **argv) {
         if (action == Action::ToggleLanguage) {
             ++toggles;
             enabled = !enabled;
-            pair->setState(enabled, true, QStringLiteral("F3"));
+            pair->setState(enabled, true);
         } else if (action == Action::EditShortcut) {
             ++settings;
         } else {
             ++author;
         }
     }, [&] { return space; });
-    pair->setState(true, true, QStringLiteral("F3"));
+    pair->setState(true, true);
     pair->refresh();
     flush();
     auto *language = root.findChild<QToolButton *>(QStringLiteral("houdini_chinese_language_button"));
@@ -160,10 +160,11 @@ int main(int argc, char **argv) {
     }
     flush();
     assert(root.findChildren<QToolButton *>().size() == 2);
-    pair->setState(false, true, QStringLiteral("Ctrl+Shift+L"));
+    pair->setState(false, true);
     assert(!language->isChecked());
-    assert(language->toolTip().contains(QStringLiteral("Ctrl+Shift+L")));
-    pair->setState(false, false, QStringLiteral("F3"));
+    assert(language->toolTip().isEmpty());
+    assert(link->toolTip().isEmpty());
+    pair->setState(false, false);
     assert(!language->isEnabled() && link->isEnabled());
     // The host can reflow without a Qt resize (e.g. Desktop/Take changes).
     space.translate(30, 0);
@@ -187,7 +188,7 @@ int main(int argc, char **argv) {
     flush();
     assert(bar->isVisible());
     // Layout invalidation between click and queued dispatch cancels the action.
-    pair->setState(true, true, QStringLiteral("F3"));
+    pair->setState(true, true);
     language->click();
     space = QRect();
     pair->refresh();

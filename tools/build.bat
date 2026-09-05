@@ -47,7 +47,9 @@ if not exist "%HFS%\bin\Qt6Core.dll" (
 )
 
 set "HVER="
+set "HFULL="
 set "HMAJOR="
+for /f "tokens=3" %%V in ('findstr /b /c:"#define SYS_VERSION_FULL " "%HFS%\toolkit\include\SYS\SYS_Version.h"') do set "HFULL=%%~V"
 for /f "tokens=3" %%V in ('findstr /b /c:"#define SYS_VERSION_RELEASE " "%HFS%\toolkit\include\SYS\SYS_Version.h"') do set "HVER=%%~V"
 for /f "tokens=3" %%V in ('findstr /b /c:"#define SYS_VERSION_MAJOR_INT " "%HFS%\toolkit\include\SYS\SYS_Version.h"') do set "HMAJOR=%%~V"
 if not defined HVER (
@@ -115,7 +117,7 @@ if errorlevel 1 exit /b 1
 
 rem Cleanup is performed in one shell after validating resolved paths, ownership
 rem and every descendant for links/junctions. Existing unmarked data is refused.
-powershell -NoProfile -ExecutionPolicy Bypass -File "%CPP%\prepare_build_output.ps1" -ProjectRoot "%ROOT%" -OutputDirectory "%OUT%"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0prepare_build_output.ps1" -ProjectRoot "%ROOT%" -OutputDirectory "%OUT%"
 if errorlevel 1 exit /b 1
 
 echo === Target: Houdini %HVER%, Qt %QTVERSION%, %CPPSTD% ===
@@ -123,11 +125,8 @@ echo === Compiling Detours ===
 cl /nologo /O2 /MD /W3 /c /EHsc /std:c++17 /Zc:gotoScope- ^
    /DWIN32_LEAN_AND_MEAN /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS ^
    /I"%CPP%\detours" /Fo"%OBJDIR%\detours\\" ^
-   "%CPP%\detours\creatwth.cpp" "%CPP%\detours\detours.cpp" ^
-   "%CPP%\detours\disasm.cpp" "%CPP%\detours\disolarm.cpp" ^
-   "%CPP%\detours\disolarm64.cpp" "%CPP%\detours\disolia64.cpp" ^
-   "%CPP%\detours\disolx64.cpp" "%CPP%\detours\disolx86.cpp" ^
-   "%CPP%\detours\image.cpp" "%CPP%\detours\modules.cpp"
+   "%CPP%\detours\detours.cpp" "%CPP%\detours\disasm.cpp" ^
+   "%CPP%\detours\modules.cpp"
 if errorlevel 1 exit /b 1
 lib /nologo /OUT:"%OBJDIR%\detours.lib" "%OBJDIR%\detours\*.obj"
 if errorlevel 1 exit /b 1
@@ -194,6 +193,8 @@ copy /Y "%ROOT%\translations\templates_zh.json" "%OUT%\package\HoudiniChinese\tr
 if errorlevel 1 exit /b 1
 
 echo Build complete for Houdini %HVER%:
+python "%ROOT%\tools\create_dist.py" "%OUT%\package" "%ROOT%\dist" "%HFULL%"
+if errorlevel 1 exit /b 1
 echo   %OUT%\HoudiniChineseHook.dll
 echo   %OUT%\package\HoudiniChinese.json
 endlocal
