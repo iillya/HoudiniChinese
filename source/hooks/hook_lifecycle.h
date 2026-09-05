@@ -57,8 +57,21 @@ class RetryPolicy final {
         return found == attempts_.end() ? 0 : found->second.count;
     }
 
+    // Explicit startup-complete recovery, never granted by ordinary polling.
+    // Only callers that classified a recoverable failure may use this budget.
+    bool beginLate(const void *target, std::uint64_t now) {
+        const auto found = attempts_.find(target);
+        if (found == attempts_.end()) return false;
+        auto &entry = found->second;
+        if (entry.lateUsed || now < entry.next) return false;
+        entry.lateUsed = true;
+        ++entry.count;
+        entry.next = now + kRetryDelayMs;
+        return true;
+    }
+
   private:
-    struct Attempt { unsigned count = 0; std::uint64_t next = 0; };
+    struct Attempt { unsigned count = 0; std::uint64_t next = 0; bool lateUsed = false; };
     std::unordered_map<const void *, Attempt> attempts_;
 };
 

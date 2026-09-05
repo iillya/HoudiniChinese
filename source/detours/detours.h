@@ -480,6 +480,20 @@ LONG WINAPI DetourUpdateThread(_In_ HANDLE hThread);
 LONG WINAPI DetourAttach(_Inout_ PVOID *ppPointer,
                          _In_ PVOID pDetour);
 
+// HoudiniChinese extension: same-thread diagnostics for the latest AttachEx.
+// No logging or allocation; read before the next attach on this thread.
+typedef struct _DETOUR_ATTACH_DIAGNOSTIC {
+    LPCSTR stage;
+    DWORD allocationError;
+    DWORD queryError;
+    ULONG allocationAttempts;
+    ULONG queryCount;
+} DETOUR_ATTACH_DIAGNOSTIC;
+VOID WINAPI DetourGetAttachDiagnostic(_Out_ DETOUR_ATTACH_DIAGNOSTIC *diagnostic);
+// Read-only preflight; serialize with installation transactions. A positive
+// result is only a hint: another thread can reserve the space before attach.
+BOOL WINAPI DetourHasAvailableTrampolineRegion(_In_ PVOID target);
+
 LONG WINAPI DetourAttachEx(_Inout_ PVOID *ppPointer,
                            _In_ PVOID pDetour,
                            _Out_opt_ PDETOUR_TRAMPOLINE *ppRealTrampoline,

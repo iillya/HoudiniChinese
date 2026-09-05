@@ -80,7 +80,10 @@ void installationStates() {
     expectState(registry, outerId, "import_registered_not_patched");
 
     // Either successful implementation patch is meaningful without an importer.
+    registry.retryLimited(&rawExport);
+    assert(registry.record(outerId).retryLimited);
     registry.inlineResult(&rawExport, true, 0);
+    assert(!registry.record(outerId).retryLimited);
     assert(std::strcmp(registry.record(outerId).errorStage, "") == 0);
     expectState(registry, outerId, "patched_not_observed");
     registry.resolve(innerId, module,

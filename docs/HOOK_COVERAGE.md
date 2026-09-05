@@ -28,6 +28,13 @@
 
 ## 安装策略与实际覆盖
 
+### 安装失败细分诊断（2026-09-06）
+
+报告新增 `detour_diagnostic`，记录最近一次 Attach 的阶段、地址查询次数、实际分配次数和底层错误。
+例如 `last_error=8`、`stage=detour_allocate_trampoline`、`allocation_attempts=0` 表示没有找到可发起分配的候选，不能直接解释为 VirtualAlloc 失败。
+明细每次尝试重置，仅在安装阶段更新；没有增加绘制日志或新的重试。
+真实进程复现及边界说明见 [UI_Look::draw 挂接失败诊断](HOOK_INSTALL_DIAGNOSIS_2026-09-06.md)。本次没有合并 Hook 或修改重试策略。
+
 ### Qt 函数入口实验（2026-09-05）
 
 第二轮：用户确认材质图标名称成功，首选项下拉框当前值仍为英文。

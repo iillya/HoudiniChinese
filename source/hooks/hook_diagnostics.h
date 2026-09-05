@@ -81,6 +81,13 @@ inline QJsonObject hookReport(const HookRegistry &registry) {
         item["inline_retry_limit_reached"] = record.retryLimited;
         item["last_error"] = static_cast<qint64>(record.lastError);
         item["last_error_stage"] = record.errorStage;
+        QJsonObject detour;
+        detour["stage"] = record.detourStage;
+        detour["allocation_error"] = static_cast<qint64>(record.detourAllocationError);
+        detour["query_error"] = static_cast<qint64>(record.detourQueryError);
+        detour["allocation_attempts"] = static_cast<qint64>(record.detourAllocationAttempts);
+        detour["query_count"] = static_cast<qint64>(record.detourQueryCount);
+        item["detour_diagnostic"] = detour;
         item["diagnostics_incomplete"] = record.incompleteDiagnostics;
         item["observed_calls"] = static_cast<qint64>(record.counters.calls.load(std::memory_order_relaxed));
         item["translated_calls"] = static_cast<qint64>(record.counters.translated.load(std::memory_order_relaxed));

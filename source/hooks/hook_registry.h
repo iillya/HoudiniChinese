@@ -315,6 +315,11 @@ struct HookRecord final {
     unsigned attempts = 0;
     std::uint32_t lastError = 0;
     const char *errorStage = "";
+    const char *detourStage = "";
+    std::uint32_t detourAllocationError = 0;
+    std::uint32_t detourQueryError = 0;
+    std::uint32_t detourAllocationAttempts = 0;
+    std::uint32_t detourQueryCount = 0;
     std::unordered_map<std::uintptr_t, std::size_t> importerSlots;
     HookCounters counters;
 
@@ -387,12 +392,18 @@ class HookRegistry final {
                 callback(entry);
     }
     void beginInline(const void *target) {
-        forTarget(target, [](HookRecord &entry) { ++entry.attempts; });
+        forTarget(target, [](HookRecord &entry) {
+            ++entry.attempts;
+            entry.detourStage = "";
+            entry.detourAllocationError = entry.detourQueryError = 0;
+            entry.detourAllocationAttempts = entry.detourQueryCount = 0;
+        });
     }
     void inlineResult(const void *target, bool success, std::uint32_t error,
                       const char *stage = "inline") {
         forTarget(target, [=](HookRecord &entry) {
             entry.inlinePatched = entry.inlinePatched || success;
+            if (success) entry.retryLimited = false;
             entry.lastError = error;
             entry.errorStage = success ? "" : stage;
         });

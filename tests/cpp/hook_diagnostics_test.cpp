@@ -19,6 +19,22 @@ int main(int argc, char **argv) {
     };
     assert(get(report)["state"] == "import_registered_not_patched");
     assert(get(report)["current_import_slots"].toInteger() == 0);
+    registry.beginInline(reinterpret_cast<void *>(0x1100));
+    registry.forTarget(reinterpret_cast<void *>(0x1100), [](auto &entry) {
+        entry.detourStage = "detour_allocate_trampoline";
+        entry.detourAllocationError = 487;
+        entry.detourAllocationAttempts = 2;
+        entry.detourQueryCount = 17;
+    });
+    registry.inlineResult(reinterpret_cast<void *>(0x1100), false, 8,
+                          "detour_allocate_trampoline");
+    report = hookReport(registry);
+    assert(get(report)["last_error_stage"] == "detour_allocate_trampoline");
+    const auto detail = get(report)["detour_diagnostic"].toObject();
+    assert(detail["allocation_error"].toInt() == 487);
+    assert(detail["query_count"].toInt() == 17);
+    registry.beginInline(reinterpret_cast<void *>(0x1100));
+    assert(get(hookReport(registry))["detour_diagnostic"].toObject()["allocation_error"].toInt() == 0);
     const auto feature = [](const QJsonObject &data, const QString &name) {
         for (const auto &item : data["capabilities"].toArray())
             if (item.toObject()["feature"] == name) return item.toObject();

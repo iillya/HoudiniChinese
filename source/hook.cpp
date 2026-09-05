@@ -1496,7 +1496,7 @@ class DetourTransactionGuard {
 };
 
 template <typename Function>
-bool attachInlineHook(Function &original, Function replacement) {
+bool attachInlineHook(Function &original, Function replacement, bool lateAttempt = false) {
     const void *target = reinterpret_cast<void *>(original);
     struct OriginalGuard {
         Function &value;
@@ -1509,7 +1509,10 @@ bool attachInlineHook(Function &original, Function replacement) {
         return false;
     }
     DetourTransactionGuard transactionGuard;
-    if (!g_inlineHookRetries.begin(reinterpret_cast<void *>(original), GetTickCount64())) {
+    const bool permitted = lateAttempt
+        ? g_inlineHookRetries.beginLate(target, GetTickCount64())
+        : g_inlineHookRetries.begin(target, GetTickCount64());
+    if (!permitted) {
         if (g_inlineHookRetries.attempts(target) >= HoudiniChineseHooks::RetryPolicy::kMaxAttempts)
             g_hookRegistry.retryLimited(target);
         original = nullptr;
@@ -1591,6 +1594,17 @@ bool attachInlineHook(Function &original, Function replacement) {
                 installStage = "detour_attach";
                 installError = DetourAttach(reinterpret_cast<PVOID *>(&original),
                                             reinterpret_cast<PVOID>(replacement));
+                DETOUR_ATTACH_DIAGNOSTIC detail{};
+                DetourGetAttachDiagnostic(&detail);
+                g_hookRegistry.forTarget(target, [&detail](auto &entry) {
+                    entry.detourStage = detail.stage ? detail.stage : "";
+                    entry.detourAllocationError = detail.allocationError;
+                    entry.detourQueryError = detail.queryError;
+                    entry.detourAllocationAttempts = detail.allocationAttempts;
+                    entry.detourQueryCount = detail.queryCount;
+                });
+                if (installError != NO_ERROR && detail.stage)
+                    installStage = detail.stage;
                 ready = installError == NO_ERROR;
             }
             if (ready) {
@@ -2080,7 +2094,7 @@ void hookedUIFeelRenderMe(void *feel, void *render, int x, int y) {
     g_uiFeelRenderMe(feel, render, x, y);
 }
 
-bool installNativeLookDrawHook() {
+bool installNativeLookDrawHook(bool lateAttempt = false) {
     if (g_uiLookDraw)
         return true;
     HMODULE ui = GetModuleHandleW(L"libUI.dll");
@@ -2100,7 +2114,7 @@ bool installNativeLookDrawHook() {
         GetProcAddress(ui, "?draw@UI_Look@@QEAAXPEAVRE_Render@@HHHHPEAX@Z"));
     if (!g_uiLookDraw)
         return false;
-    const bool installed = attachInlineHook(g_uiLookDraw, &hookedUILookDraw);
+    const bool installed = attachInlineHook(g_uiLookDraw, &hookedUILookDraw, lateAttempt);
     hookLog("NativeLookDrawHook: installed=%d", installed ? 1 : 0);
     return installed;
 }
@@ -5785,6 +5799,71 @@ void installRuntimeHooks() {
 #undef HC_INSTALL
 }
 
+struct LateLookRecovery {
+    bool notified = false;
+    bool finished = false;
+    unsigned checks = 0;
+    unsigned attempts = 0;
+    const char *state = "not_requested";
+} g_lateLookRecovery;
+
+void checkLateLookRecovery(bool finalCheck) noexcept {
+    auto &recovery = g_lateLookRecovery;
+    if (recovery.finished) return;
+    try {
+        ++recovery.checks;
+        const auto &record = g_hookRegistry.record(HoudiniChineseHooks::HookId::hookedUILookDraw);
+        if (record.inlinePatched) {
+            recovery.state = "already_installed";
+            recovery.finished = true;
+            return;
+        }
+        if (record.targetChanged || !record.modulePresent || !record.target ||
+            record.lastError != ERROR_NOT_ENOUGH_MEMORY ||
+            std::strcmp(record.detourStage, "detour_allocate_trampoline") != 0) {
+            recovery.state = "not_recoverable";
+            recovery.finished = true;
+            return;
+        }
+        bool available = false;
+        {
+            DetourTransactionGuard guard;
+            available = DetourHasAvailableTrampolineRegion(
+                reinterpret_cast<void *>(record.target)) != FALSE;
+        }
+        if (!available) {
+            recovery.state = finalCheck ? "no_space_budget_finished" : "waiting_for_space";
+            recovery.finished = finalCheck;
+            return;
+        }
+        const unsigned before = record.attempts;
+        const bool installed = installNativeLookDrawHook(true);
+        if (record.attempts == before && !installed) {
+            recovery.state = finalCheck ? "cooldown_budget_finished" : "waiting_for_cooldown";
+            recovery.finished = finalCheck;
+            return;
+        }
+        recovery.attempts += record.attempts - before;
+        recovery.state = installed ? "installed" : "attach_failed";
+        recovery.finished = true;
+    } catch (...) {
+        recovery.state = "exception";
+        recovery.finished = true;
+    }
+}
+
+void scheduleLateLookRecovery(QCoreApplication *app) {
+    if (g_lateLookRecovery.notified) return;
+    g_lateLookRecovery.notified = true;
+    g_lateLookRecovery.state = "waiting_for_space";
+    // Triggered explicitly by Houdini's uiready.py in the experiment package.
+    // Four read-only checks; at most one extra installation transaction.
+    QTimer::singleShot(2000, app, [] { checkLateLookRecovery(false); });
+    QTimer::singleShot(15000, app, [] { checkLateLookRecovery(false); });
+    QTimer::singleShot(45000, app, [] { checkLateLookRecovery(false); });
+    QTimer::singleShot(120000, app, [] { checkLateLookRecovery(true); });
+}
+
 void runOnGuiThread(QApplication *app) {
     const std::wstring path = modulePathW(g_moduleHandle);
     const std::wstring folder =
@@ -5910,6 +5989,18 @@ HoudiniChineseEnableHookDiagnostics(BOOL enabled) noexcept {
 }
 
 extern "C" __declspec(dllexport) BOOL WINAPI
+HoudiniChineseNotifyUIReady() noexcept {
+    try {
+        if (qEnvironmentVariableIntValue("HOUDINI_CHINESE_EXPERIMENT_LATE_LOOK") != 1 ||
+            !g_hookRegistryReady.load(std::memory_order_acquire)) return FALSE;
+        auto *app = QCoreApplication::instance();
+        if (!app) return FALSE;
+        return QMetaObject::invokeMethod(app, [app] { scheduleLateLookRecovery(app); },
+                                        Qt::QueuedConnection) ? TRUE : FALSE;
+    } catch (...) { return FALSE; }
+}
+
+extern "C" __declspec(dllexport) BOOL WINAPI
 HoudiniChineseRequestHookReport(const wchar_t *path) noexcept {
     try {
         if (!path || !*path || !g_hookRegistryReady.load(std::memory_order_acquire))
@@ -5930,6 +6021,13 @@ HoudiniChineseRequestHookReport(const wchar_t *path) noexcept {
                 report["dictionary_ready"] = g_dictionaryReady.load(std::memory_order_acquire);
                 report["translation_enabled"] = g_enabled.load(std::memory_order_acquire);
                 report["steady_scan_interval_ms"] = HoudiniHookLifecycle::kSteadyScanIntervalMs;
+                QJsonObject lateLook;
+                lateLook["state"] = g_lateLookRecovery.state;
+                lateLook["ui_ready_notified"] = g_lateLookRecovery.notified;
+                lateLook["finished"] = g_lateLookRecovery.finished;
+                lateLook["checks"] = static_cast<int>(g_lateLookRecovery.checks);
+                lateLook["extra_attempts"] = static_cast<int>(g_lateLookRecovery.attempts);
+                report["late_look_recovery"] = lateLook;
                 QJsonArray exceptions;
                 for (std::size_t i = 0; i < g_installerExceptionCount; ++i)
                     exceptions.append(g_installerExceptions[i]);

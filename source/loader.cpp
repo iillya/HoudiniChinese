@@ -227,6 +227,13 @@ HoudiniChineseRequestHookReport(const wchar_t *path) noexcept {
     return function ? function(path) : FALSE;
 }
 
+extern "C" __declspec(dllexport) BOOL WINAPI
+HoudiniChineseNotifyUIReady() noexcept {
+    const auto function = entry<BOOL (WINAPI *)()>(g_engine.load(std::memory_order_acquire),
+                                                  "HoudiniChineseNotifyUIReady");
+    return function ? function() : FALSE;
+}
+
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         g_loader = instance;

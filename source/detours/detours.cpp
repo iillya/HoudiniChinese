@@ -36,6 +36,13 @@
 
 #define NOTHROW
 
+// HoudiniChinese: installation-only diagnostics, separate from draw hot paths.
+static thread_local DETOUR_ATTACH_DIAGNOSTIC s_attachDiagnostic = {};
+VOID WINAPI DetourGetAttachDiagnostic(DETOUR_ATTACH_DIAGNOSTIC *diagnostic)
+{
+    if (diagnostic != NULL) *diagnostic = s_attachDiagnostic;
+}
+
 //////////////////////////////////////////////////////////////////////////////
 //
 struct _DETOUR_ALIGN
@@ -1008,11 +1015,52 @@ struct DETOUR_REGION
 typedef DETOUR_REGION * PDETOUR_REGION;
 
 const ULONG DETOUR_REGION_SIGNATURE = 'Rrtd';
-const ULONG DETOUR_REGION_SIZE = 0x10000;
+// Commit one page per trampoline region; reservation addresses still obey
+// Windows allocation granularity. Never use the page size to align MEM_RESERVE.
+const ULONG DETOUR_REGION_SIZE = 0x1000;
+static ULONG detour_allocation_granularity()
+{
+    static const ULONG value = []() { SYSTEM_INFO info; GetSystemInfo(&info);
+        return info.dwAllocationGranularity; }();
+    return value;
+}
 const ULONG DETOUR_TRAMPOLINES_PER_REGION = (DETOUR_REGION_SIZE
                                              / sizeof(DETOUR_TRAMPOLINE)) - 1;
 static PDETOUR_REGION s_pRegions = NULL;            // List of all regions.
 static PDETOUR_REGION s_pRegion = NULL;             // Default region.
+
+BOOL WINAPI DetourHasAvailableTrampolineRegion(PVOID target)
+{
+    if (target == NULL) return FALSE;
+    PDETOUR_TRAMPOLINE lower, upper;
+    detour_find_jmp_bounds((PBYTE)target, &lower, &upper);
+    const ULONG_PTR lo = (ULONG_PTR)lower, hi = (ULONG_PTR)upper;
+    for (PDETOUR_REGION region = s_pRegions; region; region = region->pNext) {
+        const ULONG_PTR free = (ULONG_PTR)region->pFree;
+        if (free && free >= lo && free <= hi) return TRUE;
+    }
+    ULONG_PTR cursor = lo;
+    for (unsigned queries = 0; cursor < hi && queries < 65536; ++queries) {
+        MEMORY_BASIC_INFORMATION mbi = {};
+        if (!VirtualQuery((PVOID)cursor, &mbi, sizeof(mbi))) return FALSE;
+        const ULONG_PTR end = (ULONG_PTR)mbi.BaseAddress + mbi.RegionSize;
+        if (end <= cursor) return FALSE;
+        if (mbi.State == MEM_FREE) {
+            const ULONG granularity = detour_allocation_granularity();
+            ULONG_PTR candidate = (cursor + granularity - 1) &
+                                  ~(ULONG_PTR)(granularity - 1);
+            if (candidate >= (ULONG_PTR)s_pSystemRegionLowerBound &&
+                candidate <= (ULONG_PTR)s_pSystemRegionUpperBound)
+                candidate = ((ULONG_PTR)s_pSystemRegionUpperBound + granularity) &
+                            ~(ULONG_PTR)(granularity - 1);
+            if (candidate <= hi && hi - candidate >= DETOUR_REGION_SIZE &&
+                candidate <= end && end - candidate >= DETOUR_REGION_SIZE)
+                return TRUE;
+        }
+        cursor = end;
+    }
+    return FALSE;
+}
 
 static DWORD detour_writable_trampoline_regions()
 {
@@ -1041,7 +1089,7 @@ static void detour_runnable_trampoline_regions()
 static PBYTE detour_alloc_round_down_to_region(PBYTE pbTry)
 {
     // WinXP64 returns free areas that aren't REGION aligned to 32-bit applications.
-    ULONG_PTR extra = ((ULONG_PTR)pbTry) & (DETOUR_REGION_SIZE - 1);
+    ULONG_PTR extra = ((ULONG_PTR)pbTry) & (detour_allocation_granularity() - 1);
     if (extra != 0) {
         pbTry -= extra;
     }
@@ -1051,9 +1099,9 @@ static PBYTE detour_alloc_round_down_to_region(PBYTE pbTry)
 static PBYTE detour_alloc_round_up_to_region(PBYTE pbTry)
 {
     // WinXP64 returns free areas that aren't REGION aligned to 32-bit applications.
-    ULONG_PTR extra = ((ULONG_PTR)pbTry) & (DETOUR_REGION_SIZE - 1);
+    ULONG_PTR extra = ((ULONG_PTR)pbTry) & (detour_allocation_granularity() - 1);
     if (extra != 0) {
-        ULONG_PTR adjust = DETOUR_REGION_SIZE - extra;
+        ULONG_PTR adjust = detour_allocation_granularity() - extra;
         pbTry += adjust;
     }
     return pbTry;
@@ -1077,7 +1125,9 @@ static PVOID detour_alloc_region_from_lo(PBYTE pbLo, PBYTE pbHi)
         }
 
         ZeroMemory(&mbi, sizeof(mbi));
+        ++s_attachDiagnostic.queryCount;
         if (!VirtualQuery(pbTry, &mbi, sizeof(mbi))) {
+            s_attachDiagnostic.queryError = GetLastError();
             break;
         }
 
@@ -1087,8 +1137,11 @@ static PVOID detour_alloc_region_from_lo(PBYTE pbLo, PBYTE pbHi)
                       (PBYTE)mbi.BaseAddress + mbi.RegionSize - 1,
                       mbi.State));
 
-        if (mbi.State == MEM_FREE && mbi.RegionSize >= DETOUR_REGION_SIZE) {
+        if (mbi.State == MEM_FREE && mbi.RegionSize >= DETOUR_REGION_SIZE &&
+            (ULONG_PTR)pbTry <= (ULONG_PTR)pbHi &&
+            (ULONG_PTR)pbHi - (ULONG_PTR)pbTry >= DETOUR_REGION_SIZE) {
 
+            ++s_attachDiagnostic.allocationAttempts;
             PVOID pv = VirtualAlloc(pbTry,
                                     DETOUR_REGION_SIZE,
                                     MEM_COMMIT|MEM_RESERVE,
@@ -1096,7 +1149,8 @@ static PVOID detour_alloc_region_from_lo(PBYTE pbLo, PBYTE pbHi)
             if (pv != NULL) {
                 return pv;
             }
-            pbTry += DETOUR_REGION_SIZE;
+            s_attachDiagnostic.allocationError = GetLastError();
+            pbTry += detour_allocation_granularity();
         }
         else {
             pbTry = detour_alloc_round_up_to_region((PBYTE)mbi.BaseAddress + mbi.RegionSize);
@@ -1124,7 +1178,9 @@ static PVOID detour_alloc_region_from_hi(PBYTE pbLo, PBYTE pbHi)
         }
 
         ZeroMemory(&mbi, sizeof(mbi));
+        ++s_attachDiagnostic.queryCount;
         if (!VirtualQuery(pbTry, &mbi, sizeof(mbi))) {
+            s_attachDiagnostic.queryError = GetLastError();
             break;
         }
 
@@ -1134,8 +1190,11 @@ static PVOID detour_alloc_region_from_hi(PBYTE pbLo, PBYTE pbHi)
                       (PBYTE)mbi.BaseAddress + mbi.RegionSize - 1,
                       mbi.State));
 
-        if (mbi.State == MEM_FREE && mbi.RegionSize >= DETOUR_REGION_SIZE) {
+        if (mbi.State == MEM_FREE && mbi.RegionSize >= DETOUR_REGION_SIZE &&
+            (ULONG_PTR)pbTry <= (ULONG_PTR)pbHi &&
+            (ULONG_PTR)pbHi - (ULONG_PTR)pbTry >= DETOUR_REGION_SIZE) {
 
+            ++s_attachDiagnostic.allocationAttempts;
             PVOID pv = VirtualAlloc(pbTry,
                                     DETOUR_REGION_SIZE,
                                     MEM_COMMIT|MEM_RESERVE,
@@ -1143,7 +1202,8 @@ static PVOID detour_alloc_region_from_hi(PBYTE pbLo, PBYTE pbHi)
             if (pv != NULL) {
                 return pv;
             }
-            pbTry -= DETOUR_REGION_SIZE;
+            s_attachDiagnostic.allocationError = GetLastError();
+            pbTry -= detour_allocation_granularity();
         }
         else {
             pbTry = detour_alloc_round_down_to_region((PBYTE)mbi.AllocationBase
@@ -1194,8 +1254,8 @@ static PDETOUR_TRAMPOLINE detour_alloc_trampoline(PBYTE pbTarget)
 
     // We need to allocate a new region.
 
-    // Round pbTarget down to 64KB block.
-    pbTarget = pbTarget - (PtrToUlong(pbTarget) & 0xffff);
+    // Round pbTarget down to a region boundary.
+    pbTarget = pbTarget - (PtrToUlong(pbTarget) & (DETOUR_REGION_SIZE - 1));
 
     PVOID pbTry = NULL;
 
@@ -1257,7 +1317,7 @@ static PDETOUR_TRAMPOLINE detour_alloc_trampoline(PBYTE pbTarget)
 static void detour_free_trampoline(PDETOUR_TRAMPOLINE pTrampoline)
 {
     PDETOUR_REGION pRegion = (PDETOUR_REGION)
-        ((ULONG_PTR)pTrampoline & ~(ULONG_PTR)0xffff);
+        ((ULONG_PTR)pTrampoline & ~(ULONG_PTR)(DETOUR_REGION_SIZE - 1));
 
     memset(pTrampoline, 0, sizeof(*pTrampoline));
     pTrampoline->pbRemain = (PBYTE)pRegion->pFree;
@@ -1789,6 +1849,8 @@ LONG WINAPI DetourAttachEx(_Inout_ PVOID *ppPointer,
                            _Out_opt_ PVOID *ppRealTarget,
                            _Out_opt_ PVOID *ppRealDetour)
 {
+    s_attachDiagnostic = {};
+    s_attachDiagnostic.stage = "detour_validate";
     LONG error = NO_ERROR;
 
     if (ppRealTrampoline != NULL) {
@@ -1869,6 +1931,7 @@ LONG WINAPI DetourAttachEx(_Inout_ PVOID *ppPointer,
         *ppRealDetour = pDetour;
     }
 
+    s_attachDiagnostic.stage = "detour_allocate_operation";
     o = new NOTHROW DetourOperation;
     if (o == NULL) {
         error = ERROR_NOT_ENOUGH_MEMORY;
@@ -1891,6 +1954,7 @@ LONG WINAPI DetourAttachEx(_Inout_ PVOID *ppPointer,
         return error;
     }
 
+    s_attachDiagnostic.stage = "detour_allocate_trampoline";
     pTrampoline = detour_alloc_trampoline(pbTarget);
     if (pTrampoline == NULL) {
         error = ERROR_NOT_ENOUGH_MEMORY;
@@ -1904,6 +1968,7 @@ LONG WINAPI DetourAttachEx(_Inout_ PVOID *ppPointer,
 
     DETOUR_TRACE(("detours: pbTramp=%p, pDetour=%p\n", pTrampoline, pDetour));
 
+    s_attachDiagnostic.stage = "detour_relocate_instructions";
     memset(pTrampoline->rAlign, 0, sizeof(pTrampoline->rAlign));
 
     // Determine the number of movable target instructions.
@@ -2100,6 +2165,7 @@ LONG WINAPI DetourAttachEx(_Inout_ PVOID *ppPointer,
     (void)pbTrampoline;
 
     DWORD dwOld = 0;
+    s_attachDiagnostic.stage = "detour_protect_target";
     if (!VirtualProtect(pbTarget, cbTarget, PAGE_EXECUTE_READWRITE, &dwOld)) {
         error = GetLastError();
         DETOUR_BREAK();
