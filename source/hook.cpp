@@ -2044,7 +2044,29 @@ void **guardedNativeVtable(void *object) {
     }
 }
 
+// Reuse only the exact object's decision within its active draw. Child
+// objects and draws outside UI_Look still run the existing classification.
+struct NativeLookDecision {
+    const void *object = nullptr;
+    bool allow = false;
+};
+thread_local NativeLookDecision g_activeNativeLookDecision;
+class ScopedNativeLookDecision final {
+  public:
+    ScopedNativeLookDecision(const void *object, bool allow)
+        : previous_(g_activeNativeLookDecision) {
+        g_activeNativeLookDecision = {object, allow};
+    }
+    ~ScopedNativeLookDecision() { g_activeNativeLookDecision = previous_; }
+    ScopedNativeLookDecision(const ScopedNativeLookDecision &) = delete;
+    ScopedNativeLookDecision &operator=(const ScopedNativeLookDecision &) = delete;
+  private:
+    NativeLookDecision previous_;
+};
+
 bool shouldAllowNativeLookText(void *look) {
+    if (look && g_activeNativeLookDecision.object == look)
+        return g_activeNativeLookDecision.allow;
     void **vtable = guardedNativeVtable(look);
     if (!vtable)
         return false;
@@ -2079,7 +2101,9 @@ void hookedUILookDraw(void *look, void *render, int x, int y, int width,
                                g_visibleUILookCount, g_visibleUILooks);
     if (!g_uiLookDraw)
         return;
-    if (!shouldAllowNativeLookText(look)) {
+    const bool allowText = shouldAllowNativeLookText(look);
+    ScopedNativeLookDecision decision(look, allowText);
+    if (!allowText) {
         g_uiLookDraw(look, render, x, y, width, height, data);
         return;
     }

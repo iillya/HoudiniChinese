@@ -441,6 +441,42 @@ int main(int argc, char **argv) {
     assert(HoudiniChineseTextContext::current.role == TextRole::Unknown);
     std::cout << "owner policy: same-text labels, rendering thread, nested protection and read-only values passed\n";
 
+    // Reuse is bounded by object, draw lifetime and thread, including a
+    // negative classification. It must never grant permission to an editor.
+    int firstLook = 0, secondLook = 0;
+    {
+        ScopedNativeLookDecision first(&firstLook, true);
+        assert(shouldAllowNativeLookText(&firstLook));
+        {
+            ScopedNativeLookDecision second(&secondLook, false);
+            assert(!shouldAllowNativeLookText(&secondLook));
+        }
+        assert(shouldAllowNativeLookText(&firstLook));
+        std::thread independent([] { assert(!g_activeNativeLookDecision.object); });
+        independent.join();
+        TextScope protectedOwner(TextRole::UserValue);
+        {
+            ScopedAllowHoudiniUiText parentLabel;
+            ScopedAllowHoudiniUiText childLabel;
+            assert(displayTranslationForDevice(&label, english).isEmpty());
+            assert(HoudiniChineseTextContext::current.role == TextRole::UserValue);
+        }
+    }
+    assert(!g_activeNativeLookDecision.object);
+    assert(HoudiniChineseTextContext::current.role == TextRole::Unknown);
+    assert(!HoudiniChineseTextContext::current.allowNativeText);
+    {
+        ScopedAllowHoudiniUiText parentLabel;
+        { ScopedAllowHoudiniUiText repeatedLabel; }
+        assert(HoudiniChineseTextContext::current.role == TextRole::DisplayLabel);
+        { TextScope protectedOwner(TextRole::UserValue);
+          ScopedAllowHoudiniUiText nestedLabel;
+          assert(HoudiniChineseTextContext::current.role == TextRole::UserValue); }
+        assert(HoudiniChineseTextContext::current.role == TextRole::DisplayLabel);
+    }
+    assert(HoudiniChineseTextContext::current.role == TextRole::Unknown);
+    std::cout << "Native context reuse: object/thread isolation, nested restore and editor priority passed\n";
+
     g_enabled.store(false);
     // Disabled mode must return before inspecting or converting native bytes.
     const auto *unreadable = reinterpret_cast<const char *>(std::uintptr_t{1});

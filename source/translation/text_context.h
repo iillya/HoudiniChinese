@@ -29,17 +29,22 @@ inline thread_local Context current;
 class Scope final {
   public:
     explicit Scope(Role role, bool allowNative = false) : previous_(current) {
-        // A downstream QStyle/QPainter/QSG label adapter must not override
-        // protection established by the editor that owns this draw.
-        if (current.role != Role::UserValue && role != Role::Unknown)
-            current.role = role;
-        current.allowNativeText = current.allowNativeText || allowNative;
+        // Preserve sticky editor protection. Nested identical contexts need
+        // neither a TLS write now nor a restore on return.
+        Context next = current;
+        if (next.role != Role::UserValue && role != Role::Unknown)
+            next.role = role;
+        next.allowNativeText = next.allowNativeText || allowNative;
+        changed_ = next.role != current.role ||
+                   next.allowNativeText != current.allowNativeText;
+        if (changed_) current = next;
     }
-    ~Scope() { current = previous_; }
+    ~Scope() { if (changed_) current = previous_; }
     Scope(const Scope &) = delete;
     Scope &operator=(const Scope &) = delete;
   private:
     Context previous_;
+    bool changed_ = false;
 };
 
 inline Role widgetRole(const QWidget *widget) {
