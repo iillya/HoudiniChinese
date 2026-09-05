@@ -218,14 +218,27 @@ class Pair final : public QObject {
             layout->addWidget(button);
         }
         parent->installEventFilter(this);
-        timer_ = new QTimer(this);
-        timer_->setInterval(500);
-        connect(timer_, &QTimer::timeout, this, [this] { refresh(); });
-        timer_->start();
+        layoutTimer_ = new QTimer(this);
+        layoutTimer_->setInterval(16);
+        connect(layoutTimer_, &QTimer::timeout, this, [this] {
+            refresh();
+            if (--layoutFramesRemaining_ <= 0)
+                layoutTimer_->stop();
+        });
         scheduleRefresh();
         updateState();
     }
     ~Pair() override { delete container_.data(); }
+
+    // Native layout settles across redraws. Follow only during this bounded
+    // transition. Idle position polling is disabled; ordinary window events
+    // and explicit language-layout notifications drive updates.
+    void followLayoutChange() {
+        refresh();
+        layoutFramesRemaining_ = 12;
+        if (!layoutTimer_->isActive())
+            layoutTimer_->start();
+    }
 
     void setState(bool enabled, bool available) {
         if (enabled_ == enabled && available_ == available)
@@ -288,7 +301,8 @@ class Pair final : public QObject {
     QPointer<QWidget> parent_;
     QPointer<QFrame> container_;
     std::array<QPointer<Button>, 2> buttons_{};
-    QTimer *timer_ = nullptr;
+    QTimer *layoutTimer_ = nullptr;
+    int layoutFramesRemaining_ = 0;
     Handler handler_;
     Locator locator_;
     bool pending_ = false;

@@ -168,8 +168,18 @@ int main(int argc, char **argv) {
     assert(!language->isEnabled() && link->isEnabled());
     // The host can reflow without a Qt resize (e.g. Desktop/Take changes).
     space.translate(30, 0);
-    pair->refresh();
+    pair->followLayoutChange();
     assert(bar->geometry().left() == space.left());
+    // A later native layout pass is followed without waiting 500 ms.
+    space.translate(20, 0);
+    QTest::qWait(60);
+    assert(bar->geometry().left() == space.left());
+    QTest::qWait(250);
+    for (auto *timer : pair->findChildren<QTimer *>()) {
+        assert(timer->interval() != 500);
+        if (timer->interval() == 16)
+            assert(!timer->isActive());
+    }
     // If the native layout is unavailable or too narrow, hide both targets.
     space = QRect(20, 5, 30, 30);
     pair->refresh();

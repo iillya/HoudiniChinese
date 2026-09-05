@@ -87,6 +87,46 @@
 
 ## 英文未翻译的分类
 
+### 切回英文的宽度恢复（2026-09-06）
+
+QML 标签只要参与过译文宽度计算，就以 QPointer 弱引用登记，包括已经由
+译文 QTextDocument 完成测量的标签。语言切换时，在 GUI 线程通过 QQuickText
+公开的 `forceLayout()` 重新计算实际文字、字号、内边距和自然宽度；不保存并
+硬写旧数值，也不改应用设置的显式 width。英文模式清空旧登记，已销毁对象跳过。
+查找源文/译文宽度时关闭递归翻译，避免把译文测量结果误当作英文基准。
+
+测试使用实际 QML Text 及绑定其 implicitWidth 的父容器，通过连续三轮切换、
+不同词条和字号、显式宽度保持、对象销毁检查；英文宽度恢复到各自英文基线。
+标准字体测量也验证关闭后不再添加中文宽度补偿。
+此机制没有增加背景定时扫描，仅登记已参与翻译的标签并在切换时重新排版。
+本轮测试包为 `dist/HoudiniChinese-Houdini-22.0.368-width-restore-experiment.zip`，
+运行报告在 `build/width-restore-runtime`。Houdini 实际界面效果仍由用户对照验收。
+
+用户对照发现原生工具架、面板标签仍保留中文布局宽度。后续补充在同一次
+语言切换的即时及延迟刷新中调用 `UI_Window::relayoutAllWindows(bool)`，
+然后重绘；仅 QML forceLayout 和 ApplicationFontChange 无法覆盖原生布局。
+接口由当前 libUI.dll 导出符号解析，GUI 线程调用，缺失时保留重绘回退。
+不更改窗口位置、大小或业务文本。原生标签效果需独立验收，不能以 QML
+测试通过代替。补充测试包为 `dist/HoudiniChinese-Houdini-22.0.368-native-width-restore-experiment.zip`。
+
+该包随后也被用户确认未恢复。进一步复现：实际 QTabBar 在字体测量切换后，
+英文宽度 372、中文 156，原刷新流程回英文仍为 156。修复向具体控件发送
+FontChange 并更新几何缓存后恢复为 372；测试断言宽度和源标签文字。
+控件根从已有安全枚举及 Houdini 主 Qt 窗口获取，不使用 allWidgets。
+原生 UI_Feel 也保留已计算尺寸；通过已有受保护遍历，从子到父调用导出的
+sizeChanged() 失效尺寸，再要求原生重排，不写私有字段或实际文本。
+QML 富文本同时由源文重建显示文档，避免 forceLayout 复用旧译文文档。
+新包为 `dist/HoudiniChinese-Houdini-22.0.368-language-size-cache-experiment.zip`。
+QTabBar 回归通过不等同于 Houdini 所有原生标签均已验收。
+
+用户随后确认 language-size-cache 测试包的中英宽度恢复成功。
+后续按钮跟随优化：语言布局刷新结束时立即定位，并以 16 ms 间隔跟踪
+最多 12 次处理延迟布局，随后停止，保留原有 500 ms 兜底定位。
+按钮测试覆盖立即移动、后续布局移动和短时定时器自动停止。
+用户随后要求先禁用 500 ms 定位检查：已移除该常驻定时器，保留窗口事件
+及语言切换的短时跟随。此变更未启动 Houdini；桌面/Take 变化的完整事件
+覆盖尚未验收。主窗口所有权的独立 1 秒检查不属于本次定位定时器。
+
 ### 输入保护：owner-first-v1
 
 `source/translation/text_context.h` 集中维护当前绘制的三类归属：

@@ -18,6 +18,7 @@
 #include <QtCore/QThread>
 #include <QtCore/QVariant>
 #include <QtCore/QList>
+#include <QtCore/QHash>
 #include <QtCore/QUrl>
 #include <QtGui/QPainter>
 #include <QtGui/QFontMetrics>
@@ -2504,6 +2505,49 @@ bool quickTextDocumentAlreadyTranslated(const QQuickItem *item,
     return false;
 }
 
+// GUI-thread-only weak inventory of labels whose natural size participated
+// in translation. Do not retain an old numeric width: text, font, padding and
+// available space can change while Chinese is active.
+QHash<QQuickItem *, QPointer<QQuickItem>> g_translatedQuickSizeItems;
+
+void rememberTranslatedQuickSize(QQuickItem *item) {
+    if (g_translatedQuickSizeItems.value(item) == item)
+        return;
+    if (g_translatedQuickSizeItems.size() % 64 == 0) {
+        for (auto it = g_translatedQuickSizeItems.begin();
+             it != g_translatedQuickSizeItems.end();) {
+            if (it.value().isNull()) it = g_translatedQuickSizeItems.erase(it);
+            else ++it;
+        }
+    }
+    g_translatedQuickSizeItems.insert(item, QPointer<QQuickItem>(item));
+}
+
+void reflowTranslatedQuickSizes() {
+    auto *app = QCoreApplication::instance();
+    if (!app || QThread::currentThread() != app->thread())
+        return;
+    // A layout can publish sizes and add entries synchronously. Iterate a
+    // snapshot and release the old inventory first when returning to English.
+    const auto items = g_translatedQuickSizeItems.values();
+    if (!g_enabled.load(std::memory_order_acquire))
+        g_translatedQuickSizeItems.clear();
+    for (const auto &item : items) {
+        if (item && isQuickTextObject(item)) {
+            // forceLayout alone reuses the rich-text document. Rebuild that
+            // display-only document from the unchanged QML source as well.
+            const auto children = item->children();
+            for (QObject *child : children) {
+                if (auto *document = qobject_cast<QTextDocument *>(child)) {
+                    document->setHtml(item->property("text").toString());
+                    break;
+                }
+            }
+            QMetaObject::invokeMethod(item, "forceLayout", Qt::DirectConnection);
+        }
+    }
+}
+
 qreal translatedQuickTextImplicitWidth(QQuickItem *item, qreal sourceWidth) {
     auto *app = QGuiApplication::instance();
     if (!app || QThread::currentThread() != app->thread() ||
@@ -2513,8 +2557,12 @@ qreal translatedQuickTextImplicitWidth(QQuickItem *item, qreal sourceWidth) {
 
     const QString source = item->property("text").toString();
     const QString translated = displayQuickLabelTranslation(source);
-    if (translated.isEmpty() ||
-        quickTextDocumentAlreadyTranslated(item, translated)) {
+    if (translated.isEmpty())
+        return sourceWidth;
+    // Also remember labels already sized by the translated QTextDocument.
+    // They need the same English re-layout even if no extra delta is applied.
+    rememberTranslatedQuickSize(item);
+    if (quickTextDocumentAlreadyTranslated(item, translated)) {
         return sourceWidth;
     }
 
@@ -2522,6 +2570,7 @@ qreal translatedQuickTextImplicitWidth(QQuickItem *item, qreal sourceWidth) {
     if (!fontValue.canConvert<QFont>())
         return sourceWidth;
     const QFontMetricsF metrics(qvariant_cast<QFont>(fontValue));
+    DisplayTranslationGuard rawMetrics;
     const qreal sourceTextWidth = metrics.horizontalAdvance(source);
     const qreal translatedTextWidth = metrics.horizontalAdvance(translated);
     const qreal horizontalPadding =
@@ -4340,6 +4389,65 @@ BOOL CALLBACK ForceRepaintWindow(HWND hwnd, LPARAM) {
 
 void forceMainWindowRepaint() { EnumWindows(ForceRepaintWindow, 0); }
 
+using NativeSizeChangedFn = void (*)(void *);
+void invalidateNativeFeelSize(void *feel, NativeSizeChangedFn sizeChanged) {
+    __try {
+        sizeChanged(feel);
+    } __except (nativeTraversalExceptionFilter(GetExceptionCode())) {
+        return;
+    }
+}
+
+void invalidateNativeLayoutSizes() {
+    HMODULE ui = GetModuleHandleW(L"libUI.dll");
+    if (!ui || !g_uiFeelApi || !g_mainNativeWindow)
+        return;
+    const auto sizeChanged = reinterpret_cast<NativeSizeChangedFn>(
+        GetProcAddress(ui, "?sizeChanged@UI_Feel@@QEAAXXZ"));
+    if (!sizeChanged)
+        return;
+    void *root = guardedMenuRoot();
+    if (!root)
+        return;
+    std::vector<void *> feels;
+    HoudiniChineseNativeControl::captureFromVisibleFeels(
+        &root, 1, g_uiFeelApi,
+        [&](void *feel, const char *) { feels.push_back(feel); }, 100000);
+    // Invalidate each child's computed min/max/preferred size before its
+    // container. relayoutAllWindows only invalidates window placement and
+    // otherwise continues to consume these cached UI_Feel measurements.
+    for (auto it = feels.rbegin(); it != feels.rend(); ++it)
+        invalidateNativeFeelSize(*it, sizeChanged);
+}
+
+// Native shelf/pane tabs retain UI_Feel layout sizes across redraws. Request
+// layout through the host's window manager, without resizing desktop windows
+// or traversing private object memory. The engine loader gates this ABI to the
+// matching Houdini build; older/missing exports leave the redraw fallback intact.
+void relayoutAllHoudiniWindows() {
+    if (!QCoreApplication::instance() ||
+        QThread::currentThread() != QCoreApplication::instance()->thread())
+        return;
+    using RelayoutAllWindowsFn = void (*)(bool);
+    static RelayoutAllWindowsFn relayoutAll = nullptr;
+    if (!relayoutAll) {
+        if (HMODULE libUI = GetModuleHandleW(L"libUI.dll")) {
+            relayoutAll = reinterpret_cast<RelayoutAllWindowsFn>(
+                GetProcAddress(libUI, "?relayoutAllWindows@UI_Window@@SAX_N@Z"));
+        }
+    }
+    if (!relayoutAll)
+        return;
+    __try {
+        relayoutAll(false);
+    } __except (nativeTraversalExceptionFilter(GetExceptionCode())) {
+        hookLog("language layout: native relayout failed");
+        return;
+    }
+    hookLog("language layout: native relayout requested (enabled=%d)",
+            g_enabled.load() ? 1 : 0);
+}
+
 // Houdini's native panels are UI_Window instances managed by libUI, not Qt
 // widget children.  libUI publicly exports this static redraw entry point; it
 // drives Houdini's own UI_EVENT_REDRAW path and therefore reaches private
@@ -5427,6 +5535,28 @@ void captureUntranslatedOnce() {
 // invalidate text/layout caches, then repaint once immediately and once after
 // deferred layout requests have settled.  Sending the application-level event
 // avoids QApplication::allWidgets(), which is unsafe with Houdini's private UI.
+void invalidateWidgetLayoutSizes(QApplication *app) {
+    std::vector<QWidget *> widgets;
+    std::vector<QAction *> actions;
+    std::unordered_set<QObject *> visited;
+    collectKnownWidgetTrees(app, widgets, actions, visited);
+    if (g_mainQtWindow)
+        collectWidgetRoot(g_mainQtWindow(), widgets, actions, visited);
+    std::vector<QPointer<QWidget>> targets;
+    for (QWidget *widget : widgets) {
+        if (qobject_cast<QTabBar *>(widget) ||
+            qobject_cast<QAbstractButton *>(widget) ||
+            qobject_cast<QComboBox *>(widget) || qobject_cast<QLabel *>(widget))
+            targets.emplace_back(widget);
+    }
+    for (const auto &widget : targets) {
+        if (!widget) continue;
+        QEvent fontChange(QEvent::FontChange);
+        QCoreApplication::sendEvent(widget, &fontChange);
+        if (widget) widget->updateGeometry();
+    }
+}
+
 void refreshLanguageDisplay() {
     auto *app = qobject_cast<QApplication *>(QCoreApplication::instance());
     if (!app) {
@@ -5435,9 +5565,15 @@ void refreshLanguageDisplay() {
     }
     QEvent fontChange(QEvent::ApplicationFontChange);
     QCoreApplication::sendEvent(app, &fontChange);
+    invalidateWidgetLayoutSizes(app);
+    invalidateNativeLayoutSizes();
     invalidateQtQuickTextLayouts();
+    reflowTranslatedQuickSizes();
+    relayoutAllHoudiniWindows();
     requestNodeInfoViewUpdates();
     redrawAllHoudiniWindows();
+    if (g_menuButtons)
+        g_menuButtons->followLayoutChange();
     forceMainWindowRepaint();
 
     QTimer::singleShot(0, app, [] {
@@ -5445,8 +5581,12 @@ void refreshLanguageDisplay() {
         QCoreApplication::sendEvent(QCoreApplication::instance(),
                                     &settledFontChange);
         invalidateQtQuickTextLayouts();
+        reflowTranslatedQuickSizes();
+        relayoutAllHoudiniWindows();
         requestNodeInfoViewUpdates();
         redrawAllHoudiniWindows();
+        if (g_menuButtons)
+            g_menuButtons->followLayoutChange();
         forceMainWindowRepaint();
     });
 }

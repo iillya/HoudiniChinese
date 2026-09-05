@@ -102,6 +102,74 @@ void exerciseQuickComboDisplay() {
     g_enabled.store(false);
     std::cout << "QML combo display: current values translated, editable controls protected, source layout unchanged\n";
 }
+
+void exerciseEnglishWidthRestore() {
+    QQmlEngine engine;
+    QQmlComponent component(&engine);
+    component.setData(R"(
+        import QtQuick
+        Item {
+            implicitWidth: label.implicitWidth + 20
+            Text {
+                id: label
+                objectName: "widthLabel"
+                text: "Wireframe Over Ghost Surfaces"
+                font.pixelSize: 18
+                leftPadding: 7
+                rightPadding: 9
+            }
+        }
+    )", QUrl());
+    g_enabled.store(false);
+    std::unique_ptr<QObject> object(component.create());
+    assert(object);
+    auto *container = qobject_cast<QQuickItem *>(object.get());
+    auto *label = container->findChild<QQuickItem *>(QStringLiteral("widthLabel"));
+    assert(label);
+    assert(installQtQuickTextOwnerHooks());
+    assert(installQtQuickLayoutInputHook());
+    assert(installQtQuickImplicitSizeHooks());
+    const auto relayout = [&] {
+        assert(QMetaObject::invokeMethod(label, "forceLayout", Qt::DirectConnection));
+    };
+    for (const QString &text : {QStringLiteral("Wireframe Over Ghost Surfaces"),
+                                QStringLiteral("Oblique")}) {
+        g_enabled.store(false);
+        label->setProperty("text", text);
+        QFont font = label->property("font").value<QFont>();
+        font.setPixelSize(text == QStringLiteral("Oblique") ? 23 : 18);
+        label->setProperty("font", font);
+        relayout();
+        const qreal englishWidth = label->implicitWidth();
+        for (int cycle = 0; cycle < 3; ++cycle) {
+            g_enabled.store(true);
+            relayout();
+            assert(qAbs(label->implicitWidth() - englishWidth) > 1.0);
+            assert(g_translatedQuickSizeItems.contains(label));
+            g_enabled.store(false);
+            reflowTranslatedQuickSizes();
+            assert(qAbs(label->implicitWidth() - englishWidth) < 0.1);
+            assert(qAbs(container->implicitWidth() - englishWidth - 20) < 0.1);
+            assert(label->property("text").toString() == text);
+            assert(g_translatedQuickSizeItems.isEmpty());
+        }
+    }
+    // Do not overwrite application-owned explicit width while repairing the
+    // natural width used by layout and other controls' bindings.
+    label->setWidth(320);
+    g_enabled.store(true);
+    relayout();
+    g_enabled.store(false);
+    reflowTranslatedQuickSizes();
+    assert(label->width() == 320);
+    g_enabled.store(true);
+    relayout();
+    object.reset();
+    g_enabled.store(false);
+    reflowTranslatedQuickSizes(); // Destroyed labels are harmless.
+    assert(g_translatedQuickSizeItems.isEmpty());
+    std::cout << "English width restore: actual QML layout, bound container, repeated toggles, font/text changes and destroyed labels passed\n";
+}
 void nativeEditableDraw(QGraphicsTextItem *item, QPainter *,
                         const QStyleOptionGraphicsItem *, QWidget *) {
     editableDrawn = true;
@@ -191,6 +259,34 @@ void exerciseInlineExperiment() {
     g_enabled.store(false);
     std::cout << "Qt inline experiment: raw exports, layout pixels, elision, toggle and source preservation passed\n";
     exerciseQuickComboDisplay();
+    exerciseEnglishWidthRestore();
+    {
+        QTabBar tabs;
+        tabs.setExpanding(false);
+        tabs.addTab(QStringLiteral("Wireframe Over Ghost Surfaces"));
+        tabs.addTab(QStringLiteral("Oblique"));
+        tabs.resize(800, 40);
+        tabs.show();
+        g_enabled.store(false);
+        QEvent englishFont(QEvent::FontChange);
+        QCoreApplication::sendEvent(&tabs, &englishFont);
+        const int englishTabWidth = tabs.tabRect(0).width();
+        g_enabled.store(true);
+        QEvent chineseFont(QEvent::FontChange);
+        QCoreApplication::sendEvent(&tabs, &chineseFont);
+        const int chineseTabWidth = tabs.tabRect(0).width();
+        g_oneShotShortcutTarget = &tabs;
+        g_enabled.store(false);
+        refreshLanguageDisplay();
+        QCoreApplication::processEvents();
+        std::cout << "Tab widths: English=" << englishTabWidth
+                  << " Chinese=" << chineseTabWidth
+                  << " restored=" << tabs.tabRect(0).width() << std::endl;
+        assert(englishTabWidth != chineseTabWidth);
+        assert(tabs.tabRect(0).width() == englishTabWidth);
+        assert(tabs.tabText(0) == QStringLiteral("Wireframe Over Ghost Surfaces"));
+        g_oneShotShortcutTarget = nullptr;
+    }
 }
 }
 
@@ -218,6 +314,10 @@ int main(int argc, char **argv) {
                          font.horizontalAdvance(QStringLiteral("中"));
     assert(hookedFontHAdv(&font, english, -1) == expected);
     assert(hookedFontHAdv(&font, english, static_cast<int>(english.size())) == expected);
+    g_enabled.store(false);
+    assert(hookedFontHAdv(&font, english, -1) == font.horizontalAdvance(english));
+    assert(hookedFontFHAdv(&fontF, english, -1) == fontF.horizontalAdvance(english));
+    g_enabled.store(true);
 
     QImage image(400, 100, QImage::Format_ARGB32_Premultiplied);
     QPainter painter(&image);
