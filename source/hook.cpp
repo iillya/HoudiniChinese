@@ -70,6 +70,7 @@
 
 #include "hooks/hook_lifecycle.h"
 #include "translation/display_text.h"
+#include "translation/matching.h"
 #include "translation/display_text_layout.h"
 #include "translation/text_context.h"
 #include "ui/hotkey_settings.h"
@@ -137,6 +138,7 @@ struct DictionaryEntry final {
 std::vector<DictionaryEntry> g_dictionaryEntries;
 std::unordered_map<uint64_t, size_t> g_dictionaryIndex;
 HoudiniChinesePlaceholders::Catalog g_placeholderTemplates;
+HoudiniChineseMatching::Catalog g_matching;
 thread_local HoudiniChineseLookupCache::DirectMapped<> g_lookupCache;
 std::atomic_bool g_enabled{true};
 std::atomic_bool g_dictionaryReady{false};
@@ -469,8 +471,7 @@ bool containsEastAsianText(const QString &text) {
     return found;
 }
 
-// Exact lookup with mnemonic (&) and modified-state (*) normalization. The
-// caller has already trimmed and classified the text on the hot paint path.
+// Every display/measurement adapter shares this ordered lookup pipeline.
 QString lookupTranslationUncached(const QString &trimmed) {
     const QString exact = findDictionaryExact(trimmed);
     if (!exact.isEmpty())
@@ -482,10 +483,15 @@ QString lookupTranslationUncached(const QString &trimmed) {
         if (!found.isEmpty())
             return fallback.modified ? found + QLatin1Char('*') : found;
     }
+    const auto equivalent = g_matching.equivalent(fallback.text);
+    if (equivalent.decided)
+        return fallback.modified && !equivalent.translation.isEmpty()
+            ? equivalent.translation + QLatin1Char('*') : equivalent.translation;
     const QString templated = g_placeholderTemplates.lookup(fallback.text);
     if (!templated.isEmpty())
         return fallback.modified ? templated + QLatin1Char('*') : templated;
-    return {};
+    const QString fuzzy = g_matching.fuzzy(fallback.text);
+    return fallback.modified && !fuzzy.isEmpty() ? fuzzy + QLatin1Char('*') : fuzzy;
 }
 
 QString lookupTranslation(const QString &trimmed) {
@@ -5651,6 +5657,7 @@ void loadDictionariesFromDir(const std::wstring &dir) {
     g_translations.clear();
     g_templateDefinitions.clear();
     g_placeholderTemplates.clear();
+    g_matching.clear();
     const std::wstring translationsDir = dir + L"\\translations";
     WIN32_FIND_DATAW data{};
     HANDLE search =
@@ -5711,6 +5718,13 @@ void loadDictionariesFromDir(const std::wstring &dir) {
     g_dictionaryIndex.reserve(g_dictionaryEntries.size());
     for (size_t index = 0; index < g_dictionaryEntries.size(); ++index)
         g_dictionaryIndex.emplace(g_dictionaryEntries[index].hash, index);
+    for (const auto &entry : g_dictionaryEntries)
+        g_matching.add(QString::fromUtf8(entry.source.data(),
+                           static_cast<qsizetype>(entry.source.size())),
+                       QString::fromUtf8(entry.translation.data(),
+                           static_cast<qsizetype>(entry.translation.size())));
+    g_matching.finalize();
+    hookLog("matching: conflicts=%zu", g_matching.conflicts());
     for (const auto &entry : g_templateDefinitions) {
         QString error;
         const bool accepted = g_placeholderTemplates.addOrAssignDeferred(
@@ -5854,6 +5868,9 @@ void runOnGuiThread(QApplication *app) {
     g_configPath = HoudiniChineseConfig::path(pluginDirectory);
     const HoudiniChineseConfig::Values config =
         HoudiniChineseConfig::load(g_configPath);
+    // Config includes QKeySequence: retain GUI-thread initialization, after
+    // QApplication construction and before any display hooks can read options.
+    g_matching.options = config.matching;
     HoudiniChineseCapture::initialize(pluginDirectory, app);
     g_toggleShortcut = config.toggleShortcut;
 

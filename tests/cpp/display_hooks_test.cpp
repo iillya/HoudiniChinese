@@ -406,6 +406,21 @@ int main(int argc, char **argv) {
     g_dictionaryEntries.push_back({hash, "File", "文件"});
     g_dictionaryIndex.emplace(hash, 0);
     g_dictionaryReady.store(true);
+    g_matching.add("File", "错误候选"); // Exact lookup must still win.
+    g_matching.add("Rough Glass", "粗糙玻璃");
+    g_matching.finalize();
+    assert(lookupTranslationUncached("File") == chinese);
+    assert(lookupTranslationUncached("Rough_Glass") == QStringLiteral("粗糙玻璃"));
+    assert(lookupTranslationUncached("Rough Glsss*") == QStringLiteral("粗糙玻璃*"));
+    assert(displayTranslation("Rough Glsss") == QStringLiteral("粗糙玻璃"));
+    {
+        TextScope input(TextRole::UserValue);
+        assert(displayTranslation("Rough Glsss").isEmpty());
+        assert(displayTranslation("Rough_Glass").isEmpty());
+    }
+    g_enabled.store(false);
+    assert(displayTranslation("Rough Glsss").isEmpty());
+    g_enabled.store(true);
     g_fmHAdv = &nativeAdvance;
     g_fmfHAdv = &nativeAdvanceF;
     QFontMetrics font(app.font());

@@ -143,6 +143,22 @@ int main(int argc, char **argv) {
         delete dialog;
     }
 
+    auto matchingValues = HoudiniChineseConfig::load(configPath);
+    matchingValues.matching.threshold = 94;
+    matchingValues.matching.margin = 7;
+    matchingValues.matching.enabled = false;
+    assert(HoudiniChineseConfig::write(configPath, matchingValues));
+    assert(HoudiniChineseConfig::saveToggleShortcut(configPath, QKeySequence(Qt::Key_F4)));
+    const auto preserved = HoudiniChineseConfig::load(configPath);
+    assert(preserved.matching.threshold == 94 && preserved.matching.margin == 7);
+    assert(!preserved.matching.enabled);
+    {
+        QSettings settings(configPath, QSettings::IniFormat);
+        settings.setValue("Matching/threshold", "broken");
+        settings.setValue("Matching/margin", -1);
+    }
+    const auto invalid = HoudiniChineseConfig::load(configPath);
+    assert(invalid.matching.threshold == 90 && invalid.matching.margin == 5);
     std::cout << "plugin_config_test: OK\n";
     return 0;
 }

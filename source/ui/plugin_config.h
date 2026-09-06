@@ -1,4 +1,5 @@
 #pragma once
+#include "../translation/matching.h"
 
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
@@ -15,6 +16,7 @@ inline QKeySequence defaultToggleShortcut() { return QKeySequence(Qt::Key_F3); }
 
 struct Values final {
     QKeySequence toggleShortcut = defaultToggleShortcut();
+    HoudiniChineseMatching::Options matching;
 };
 
 inline bool isSupportedBaseKey(int key) noexcept {
@@ -105,6 +107,9 @@ inline bool write(const QString &configPath, const Values &values,
     settings.setValue(
         QStringLiteral("Hotkey/shortcut"),
         values.toggleShortcut.toString(QKeySequence::PortableText));
+    settings.setValue(QStringLiteral("Matching/fuzzyEnabled"), values.matching.enabled);
+    settings.setValue(QStringLiteral("Matching/threshold"), std::clamp(values.matching.threshold, 90, 99));
+    settings.setValue(QStringLiteral("Matching/margin"), std::clamp(values.matching.margin, 1, 10));
     settings.sync();
     if (settings.status() != QSettings::NoError) {
         setError(error, QStringLiteral("无法写入 HoudiniChinese.ini。"));
@@ -152,6 +157,12 @@ inline Values load(const QString &configPath, QString *error = nullptr) {
         setError(error, QStringLiteral("快捷键配置无效，使用 F3。"));
     }
 
+    bool thresholdOk = false, marginOk = false;
+    const int threshold = settings.value(QStringLiteral("Matching/threshold"), 90).toInt(&thresholdOk);
+    const int margin = settings.value(QStringLiteral("Matching/margin"), 5).toInt(&marginOk);
+    result.matching.enabled = settings.value(QStringLiteral("Matching/fuzzyEnabled"), true).toBool();
+    if (thresholdOk && threshold >= 90 && threshold <= 99) result.matching.threshold = threshold;
+    if (marginOk && margin >= 1 && margin <= 10) result.matching.margin = margin;
     return result;
 }
 
@@ -163,9 +174,8 @@ inline bool saveToggleShortcut(const QString &configPath,
             *error = QStringLiteral("无效的快捷键。");
         return false;
     }
-    // This schema has one configurable value and write() replaces it in full.
-    // Loading first would create a missing INI only to immediately rewrite it.
-    Values values;
+    // Editing the shortcut must preserve the independent matching policy.
+    Values values = QFileInfo::exists(configPath) ? load(configPath) : Values{};
     values.toggleShortcut = shortcut;
     return write(configPath, values, error);
 }

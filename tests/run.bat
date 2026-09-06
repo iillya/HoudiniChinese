@@ -21,6 +21,15 @@ if not "%errorlevel%"=="0" exit /b 1
 set "PATH=%QT%\bin;%PATH%"
 set "PYTHONDONTWRITEBYTECODE=1"
 
+cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /Zc:__cplusplus /permissive- /utf-8 ^
+   /DQT_NO_KEYWORDS /I"%QT%\include" ^
+   "%ROOT%\tests\cpp\matching_test.cpp" ^
+   /Fo:"%TESTOUT%\matching_test.obj" /Fe:"%TESTOUT%\matching_test.exe" ^
+   /link /LIBPATH:"%QT%\lib" Qt6Core.lib
+if errorlevel 1 exit /b 1
+"%TESTOUT%\matching_test.exe" "%ROOT%\translations\dictionary_zh.json" "%TESTOUT%\matching-conflicts.txt"
+if errorlevel 1 exit /b 1
+
 cl /nologo /MD /O2 /W4 /WX /EHsc /std:c++17 /utf-8 ^
    "%ROOT%\tests\cpp\translation_json_test.cpp" ^
    /Fo:"%TESTOUT%\translation_json_test.obj" ^
