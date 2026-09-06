@@ -211,6 +211,21 @@ if /I "%HOUDINI_CHINESE_INCLUDE_DRAFTS%"=="1" if exist "%ROOT%\translations\draf
 copy /Y "%ROOT%\translations\templates_zh.json" "%OUT%\package\HoudiniChinese\translations\templates_zh.json" >nul
 if errorlevel 1 exit /b 1
 
+rem Use the target host's Python ABI directories, not the build-shell Python.
+set "HC_PYTHON_STAGED="
+for /d %%P in ("%HFS%\houdini\python*libs") do (
+    if not exist "%OUT%\package\HoudiniChinese\%%~nxP" mkdir "%OUT%\package\HoudiniChinese\%%~nxP"
+    for %%S in (pythonrc.py uiready.py houdini_chinese_startup.py) do (
+        copy /Y "%ROOT%\package\HoudiniChinese\%%S" "%OUT%\package\HoudiniChinese\%%~nxP\%%S" >nul
+        if errorlevel 1 exit /b 1
+    )
+    set "HC_PYTHON_STAGED=1"
+)
+if not defined HC_PYTHON_STAGED (
+    echo [ERROR] Could not find the target Houdini Python startup directory.
+    exit /b 1
+)
+
 echo Build complete for Houdini %HVER%:
 python "%ROOT%\tools\create_dist.py" "%OUT%\package" "%ROOT%\dist" "%HFULL%" --dictionary-source "%ROOT%\translations"
 if errorlevel 1 exit /b 1

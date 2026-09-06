@@ -66,11 +66,15 @@ class EnginePackageTests(unittest.TestCase):
         startup = plugin / "python3.13libs/uiready.py"
         startup.parent.mkdir()
         startup.write_text("# fixture")
+        (startup.parent / "pythonrc.py").write_text("# bootstrap fixture")
+        (startup.parent / "houdini_chinese_startup.py").write_text("# shared startup fixture")
         (startup.parent / "widgets.json").write_text("private")
         target = create_dist(package, self.root / "dist", "22.0.368")
         with zipfile.ZipFile(target) as archive:
             self.assertIn("HoudiniChinese/translations/dictionary_extra_zh.json", archive.namelist())
             self.assertIn("HoudiniChinese/python3.13libs/uiready.py", archive.namelist())
+            self.assertIn("HoudiniChinese/python3.13libs/pythonrc.py", archive.namelist())
+            self.assertIn("HoudiniChinese/python3.13libs/houdini_chinese_startup.py", archive.namelist())
             self.assertNotIn("HoudiniChinese/python3.13libs/widgets.json", archive.namelist())
             self.assertNotIn("HoudiniChinese/translations/runtime_capture_zh.json", archive.namelist())
             self.assertEqual(len(archive.namelist()), len(set(archive.namelist())))

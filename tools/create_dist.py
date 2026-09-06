@@ -59,9 +59,10 @@ def create_dist(package: Path, destination: Path, version: str, *, tag: str = ""
         assets.extend("HoudiniChinese/translations/" + name for name in names)
     # The explicit startup notification is required by opt-in recovery packages.
     # Do not recursively archive Python directories, caches or runtime reports.
-    for startup in sorted((package / "HoudiniChinese").glob("python*libs/uiready.py")):
-        if re.fullmatch(r"python\d+\.\d+libs", startup.parent.name):
-            assets.append(startup.relative_to(package).as_posix())
+    for script in ("pythonrc.py", "uiready.py", "houdini_chinese_startup.py"):
+        for startup in sorted((package / "HoudiniChinese").glob("python*libs/" + script)):
+            if re.fullmatch(r"python\d+\.\d+libs", startup.parent.name):
+                assets.append(startup.relative_to(package).as_posix())
     assets = list(dict.fromkeys(assets))
     for relative in assets:
         if not (package / relative).is_file():
