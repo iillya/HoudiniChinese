@@ -5652,6 +5652,13 @@ std::wstring modulePathW(HMODULE module) {
     return L"";
 }
 
+std::wstring pluginFolder() {
+    const std::wstring path = modulePathW(g_moduleHandle);
+    if (path.empty()) return {};
+    const auto bin = path.substr(0, path.find_last_of(L"\\/"));
+    return bin.substr(0, bin.find_last_of(L"\\/"));
+}
+
 void loadDictionariesFromDir(const std::wstring &dir) {
     g_dictionaryReady.store(false, std::memory_order_release);
     g_translations.clear();
@@ -5673,32 +5680,19 @@ void loadDictionariesFromDir(const std::wstring &dir) {
                 names.emplace_back(data.cFileName);
         } while (FindNextFileW(search, &data));
     }
-    const auto priority = [](const std::wstring &name) {
-        if (_wcsicmp(name.c_str(), L"dictionary_rough_zh.json") == 0)
-            return 0;
-        if (_wcsicmp(name.c_str(), L"dictionary_zh.json") == 0)
-            return 2;
-        return 1;
-    };
     std::sort(names.begin(), names.end(),
-              [&priority](const std::wstring &left, const std::wstring &right) {
-                  const int leftPriority = priority(left);
-                  const int rightPriority = priority(right);
-                  if (leftPriority != rightPriority)
-                      return leftPriority < rightPriority;
+              [](const std::wstring &left, const std::wstring &right) {
                   return _wcsicmp(left.c_str(), right.c_str()) < 0;
               });
-    bool formalDictionaryLoaded = false;
+    bool usableDictionaryLoaded = false;
     for (const std::wstring &name : names) {
         bool hasUsableTranslations = false;
         const bool loaded = loadTranslationsFromJson(
             translationsDir + L"\\" + name, &hasUsableTranslations);
-        if (_wcsicmp(name.c_str(), L"dictionary_zh.json") == 0)
-            formalDictionaryLoaded = loaded && hasUsableTranslations;
+        usableDictionaryLoaded = usableDictionaryLoaded ||
+                                 (loaded && hasUsableTranslations);
     }
-    // Never promote the rough development dictionary to the sole runtime
-    // source when the formal dictionary is missing or malformed.
-    if (!formalDictionaryLoaded) {
+    if (!usableDictionaryLoaded) {
         decltype(g_translations){}.swap(g_translations);
         decltype(g_templateDefinitions){}.swap(g_templateDefinitions);
     }
@@ -5741,7 +5735,7 @@ void loadDictionariesFromDir(const std::wstring &dir) {
     // after publishing the compact immutable lookup tables.
     decltype(g_templateDefinitions){}.swap(g_templateDefinitions);
     decltype(g_translations){}.swap(g_translations);
-    g_dictionaryReady.store(formalDictionaryLoaded, std::memory_order_release);
+    g_dictionaryReady.store(usableDictionaryLoaded, std::memory_order_release);
 }
 
 // One ordered, idempotent installation list serves startup and late modules.
@@ -5860,9 +5854,7 @@ void scheduleLateLookRecovery(QCoreApplication *app) {
 }
 
 void runOnGuiThread(QApplication *app) {
-    const std::wstring path = modulePathW(g_moduleHandle);
-    const std::wstring folder =
-        path.empty() ? L"" : path.substr(0, path.find_last_of(L"\\/"));
+    const std::wstring folder = pluginFolder();
     const QString pluginDirectory =
         folder.empty() ? QString() : QString::fromStdWString(folder);
     g_configPath = HoudiniChineseConfig::path(pluginDirectory);
@@ -5931,11 +5923,7 @@ DWORD workerMain() {
         return 1;
     }
     // Publish the immutable dictionary before any display hook can run.
-    const std::wstring modulePath = modulePathW(g_moduleHandle);
-    const std::wstring moduleFolder =
-        modulePath.empty()
-            ? L""
-            : modulePath.substr(0, modulePath.find_last_of(L"\\/"));
+    const std::wstring moduleFolder = pluginFolder();
     if (!moduleFolder.empty())
         loadDictionariesFromDir(moduleFolder);
 

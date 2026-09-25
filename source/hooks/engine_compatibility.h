@@ -40,12 +40,9 @@ inline bool matches(const Identity &engine, const Identity &host) noexcept {
         (!engine.houdiniPatch || engine.houdiniBuild == host.houdiniBuild);
 }
 
-inline std::wstring fileName(const Identity &value) {
-    return L"HoudiniChineseEngine-hdk" + std::to_wstring(value.hdk) + L"-qt" +
-        std::to_wstring(value.qtMajor) + L"." + std::to_wstring(value.qtMinor) +
-        L"." + std::to_wstring(value.qtPatch) + L"-x64" +
-        (value.houdiniPatch ? L"-build" + std::to_wstring(value.houdiniBuild) +
-             L"." + std::to_wstring(value.houdiniPatch) : L"") + L".dll";
+inline std::wstring fileName(const Identity &) {
+    // Each release package owns one engine; validate its embedded ABI resource.
+    return L"HoudiniChineseEngine.dll";
 }
 
 enum class Status : std::uint32_t {

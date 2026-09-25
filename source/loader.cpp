@@ -184,7 +184,7 @@ DWORD runLoader() {
         return 1;
     }
     const std::wstring ownPath = modulePath(g_loader);
-    const std::wstring enginePath = ownPath.substr(0, ownPath.find_last_of(L"\\/") + 1) + engineName;
+    const std::wstring enginePath = ownPath.substr(0, ownPath.find_last_of(L"\\/") + 1) + L"bin\\" + engineName;
     HMODULE engine = loadEngine(enginePath, host);
     if (!engine) return 1;
     const auto start = entry<BOOL (WINAPI *)()>(engine, "HoudiniChineseStartEngine");
