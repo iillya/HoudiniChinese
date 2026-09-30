@@ -353,6 +353,7 @@ class Pair final : public QObject {
             scheduleRefresh();
             break;
         case QEvent::Show:
+        case QEvent::WindowActivate:
         case QEvent::FontChange:
         case QEvent::StyleChange:
         case QEvent::ScreenChangeInternal:

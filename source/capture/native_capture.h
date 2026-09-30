@@ -8,6 +8,38 @@
 #include <unordered_set>
 #include <vector>
 
+namespace HoudiniChineseNativeTraversal {
+
+// Share parent discovery's budget across all seeds. Corrupt chains must not
+// multiply the traversal budget by the number of visible controls.
+template <typename Parent>
+std::vector<void *> uniqueRoots(void *const *visible, std::size_t count,
+                               Parent parentOf, std::size_t budget,
+                               bool &truncated) {
+    std::vector<void *> roots;
+    roots.reserve((std::min)(count, budget));
+    std::unordered_set<void *> unique;
+    for (std::size_t index = 0; index < count; ++index) {
+        void *node = visible[index];
+        if (!node) continue;
+        if (budget == 0) { truncated = true; break; }
+        std::unordered_set<void *> chain;
+        bool reachedRoot = false;
+        for (unsigned depth = 0; depth < 256 && budget != 0; ++depth) {
+            --budget;
+            if (!chain.insert(node).second) break;
+            void *parent = parentOf(node);
+            if (!parent || parent == node) { reachedRoot = true; break; }
+            node = parent;
+        }
+        if (!reachedRoot) truncated = true;
+        if (unique.insert(node).second) roots.push_back(node);
+    }
+    return roots;
+}
+
+} // namespace HoudiniChineseNativeTraversal
+
 namespace HoudiniChineseNativeControl {
 
 // Houdini's private UI_Feel hierarchy backs controls that are not QWidgets.
@@ -45,34 +77,8 @@ FeelResult captureFromVisibleFeels(void *const *visibleFeels,
     if (!visibleFeels || visibleFeelCount == 0 || !api || maxNodes == 0)
         return result;
 
-    std::vector<void *> roots;
-    roots.reserve(visibleFeelCount);
-    std::unordered_set<void *> uniqueRoots;
-    uniqueRoots.reserve(visibleFeelCount);
-    for (std::size_t index = 0; index < visibleFeelCount; ++index) {
-        void *feel = visibleFeels[index];
-        if (!feel)
-            continue;
-        std::unordered_set<void *> parentChain;
-        parentChain.reserve(32);
-        bool reachedRoot = false;
-        for (std::size_t depth = 0; depth < maxNodes; ++depth) {
-            if (!parentChain.insert(feel).second) {
-                result.truncated = true;
-                break;
-            }
-            void *parent = api.getParent(feel);
-            if (!parent || parent == feel) {
-                reachedRoot = true;
-                break;
-            }
-            feel = parent;
-        }
-        if (!reachedRoot)
-            result.truncated = true;
-        if (uniqueRoots.insert(feel).second)
-            roots.push_back(feel);
-    }
+    const auto roots = HoudiniChineseNativeTraversal::uniqueRoots(
+        visibleFeels, visibleFeelCount, api.getParent, maxNodes, result.truncated);
     result.roots = roots.size();
 
     std::vector<void *> pending;
@@ -184,10 +190,6 @@ ItemListResult captureItemLists(void *const *rootLists,
 // ---------------------------------------------------------------------------
 // native tree capture
 // ---------------------------------------------------------------------------
-#include <algorithm>
-#include <cstddef>
-#include <unordered_set>
-#include <vector>
 
 namespace HoudiniChineseNativeTree {
 
@@ -227,34 +229,8 @@ Result captureFromVisibleNodes(void *const *visibleNodes,
 
     // Rendering gives us one or more currently visible nodes. Climb each one
     // to the model root first; this makes collapsed siblings reachable too.
-    std::vector<void *> roots;
-    roots.reserve(visibleNodeCount);
-    std::unordered_set<void *> uniqueRoots;
-    uniqueRoots.reserve(visibleNodeCount);
-    for (std::size_t index = 0; index < visibleNodeCount; ++index) {
-        void *node = visibleNodes[index];
-        if (!node)
-            continue;
-        std::unordered_set<void *> parentChain;
-        parentChain.reserve(32);
-        bool reachedRoot = false;
-        for (std::size_t depth = 0; depth < maxNodes; ++depth) {
-            if (!parentChain.insert(node).second) {
-                result.truncated = true;
-                break;
-            }
-            void *parent = api.getParent(node);
-            if (!parent || parent == node) {
-                reachedRoot = true;
-                break;
-            }
-            node = parent;
-        }
-        if (!reachedRoot)
-            result.truncated = true;
-        if (uniqueRoots.insert(node).second)
-            roots.push_back(node);
-    }
+    const auto roots = HoudiniChineseNativeTraversal::uniqueRoots(
+        visibleNodes, visibleNodeCount, api.getParent, maxNodes, result.truncated);
     result.roots = roots.size();
 
     std::vector<void *> pending;

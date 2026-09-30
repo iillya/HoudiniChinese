@@ -131,6 +131,9 @@
     X(hookedUITextStringWidth, L"libUI.dll", \
       "?getStringWidth@UI_Text@@QEBAMPEBD0PEBVtransform@UT_Unicode@@@Z", \
       "native-ui", "measure", "inline+iat", "native-label-text-range-and-width") \
+    X(hookedUITextPreferredSizes, L"libUI.dll", \
+      "?getPreferredSizes@UI_Text@@UEAAXAEAH00000@Z", \
+      "native-ui", "context", "inline+iat", "native-label-preferred-sizes-and-editor-protection") \
     X(hookedGraphicsSimpleTextPaint, L"Qt6Widgets.dll", \
       "?paint@QGraphicsSimpleTextItem@@UEAAXPEAVQPainter@@PEBVQStyleOptionGraphicsItem@@PEAVQWidget@@@Z", \
       "qt-graphics", "draw", "inline+iat", "graphics-scene-text-items") \
@@ -223,7 +226,7 @@
       "qt-widgets", "measure", "iat", "widget-label-width-and-elision") \
     X(hookedFontElide, L"Qt6Gui.dll", \
       "?elidedText@QFontMetrics@@QEBA?AVQString@@AEBV2@W4TextElideMode@Qt@@HH@Z", \
-      "qt-widgets", "measure", "inline+iat", "widget-label-width-and-elision") \
+      "qt-widgets", "measure", "iat", "widget-and-verified-native-label-elision") \
     X(hookedFontFBRect, L"Qt6Gui.dll", \
       "?boundingRect@QFontMetricsF@@QEBA?AVQRectF@@AEBVQString@@@Z", \
       "qt-widgets", "measure", "iat", "widget-label-width-and-elision") \
@@ -232,7 +235,7 @@
       "qt-widgets", "measure", "iat", "widget-label-width-and-elision") \
     X(hookedFontFElide, L"Qt6Gui.dll", \
       "?elidedText@QFontMetricsF@@QEBA?AVQString@@AEBV2@W4TextElideMode@Qt@@NH@Z", \
-      "qt-widgets", "measure", "inline+iat", "widget-label-width-and-elision") \
+      "qt-widgets", "measure", "iat", "widget-and-verified-native-label-elision") \
     X(hookedFontFHAdv, L"Qt6Gui.dll", \
       "?horizontalAdvance@QFontMetricsF@@QEBANAEBVQString@@H@Z", \
       "qt-widgets", "measure", "iat", "widget-label-width-and-elision") \

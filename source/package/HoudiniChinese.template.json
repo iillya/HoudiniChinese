@@ -7,10 +7,10 @@
   ],
   "env": [
     {
-      "HOUDINI_CHINESE_EXPERIMENT_QT_INLINE": "1"
+      "HOUDINI_CHINESE_QT_INLINE": "1"
     },
     {
-      "HOUDINI_CHINESE_EXPERIMENT_LATE_LOOK": "1"
+      "HOUDINI_CHINESE_LATE_LOOK_RECOVERY": "1"
     }
   ]
 }

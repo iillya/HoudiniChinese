@@ -45,6 +45,10 @@ inline std::wstring fileName(const Identity &) {
     return L"HoudiniChineseEngine.dll";
 }
 
+inline std::wstring enginePath(const std::wstring &pluginDirectory, const Identity &identity) {
+    return pluginDirectory + L"\\bin\\" + fileName(identity);
+}
+
 enum class Status : std::uint32_t {
     Waiting, Starting, Loaded, UnsupportedHost, HostTimeout,
     MixedQtRuntime, MissingHdkApi, EngineMissing, IdentityMismatch,

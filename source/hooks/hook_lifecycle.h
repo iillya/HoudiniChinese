@@ -80,11 +80,8 @@ class RetryPolicy final {
 // ---------------------------------------------------------------------------
 // module scan state
 // ---------------------------------------------------------------------------
-#include <cstddef>
-#include <cstdint>
 #include <functional>
 #include <limits>
-#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -226,7 +223,6 @@ class ModuleScanState final {
 // ---------------------------------------------------------------------------
 // runtime compatibility
 // ---------------------------------------------------------------------------
-#include <cstdint>
 #include <string_view>
 
 namespace HoudiniChineseCompatibility {

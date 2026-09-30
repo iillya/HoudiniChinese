@@ -43,7 +43,7 @@ def ui_ready():
     if plugin is None:
         return
     _ready_started = True
-    late = os.environ.get("HOUDINI_CHINESE_EXPERIMENT_LATE_LOOK") == "1"
+    late = os.environ.get("HOUDINI_CHINESE_LATE_LOOK_RECOVERY") == "1"
     directory = os.environ.get("HOUDINI_CHINESE_LATE_LOOK_REPORT_DIR", "")
     if not late and not directory:
         return

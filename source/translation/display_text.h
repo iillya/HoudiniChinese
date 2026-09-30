@@ -99,7 +99,6 @@ inline bool equals(const QString &text, qsizetype begin, qsizetype end,
 // ---------------------------------------------------------------------------
 // display text
 // ---------------------------------------------------------------------------
-#include <QtCore/QString>
 
 namespace HoudiniChineseDisplayText {
 
@@ -164,7 +163,6 @@ inline QString preserveOuterWhitespace(const QString &source,
 // rich text translation
 // ---------------------------------------------------------------------------
 #include <QtCore/QChar>
-#include <QtCore/QString>
 
 namespace HoudiniChineseRichText {
 
@@ -319,10 +317,8 @@ QString translateTextNodes(const QString &source, Translate &&translate) {
 // translation lookup cache
 // ---------------------------------------------------------------------------
 #include <QtCore/QHashFunctions>
-#include <QtCore/QString>
 
 #include <array>
-#include <cstddef>
 #include <utility>
 
 // Small per-thread cache for the immutable runtime dictionary. It caches both

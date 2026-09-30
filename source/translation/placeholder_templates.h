@@ -15,10 +15,15 @@ namespace HoudiniChinesePlaceholders {
 
 constexpr qsizetype kMaximumPatternLength = 2048;
 constexpr qsizetype kMaximumCapturedLength = 128;
+constexpr qsizetype kMaximumPathLength = 1024;
 constexpr size_t kMaximumFields = 16;
 constexpr size_t kMaximumMatchSteps = 4096;
 
-enum class ValueType { Integer, Number, Percent };
+enum class ValueType { Integer, Number, Percent, Path };
+
+inline qsizetype maximumCapturedLength(ValueType type) {
+    return type == ValueType::Path ? kMaximumPathLength : kMaximumCapturedLength;
+}
 
 struct Token final {
     bool placeholder = false;
@@ -46,6 +51,8 @@ inline bool parseType(const QString &text, ValueType &type) {
         type = ValueType::Number;
     else if (text == QStringLiteral("percent"))
         type = ValueType::Percent;
+    else if (text == QStringLiteral("path"))
+        type = ValueType::Path;
     else
         return false;
     return true;
@@ -218,8 +225,19 @@ inline bool isNumber(QStringView value) {
 }
 
 inline bool validValue(QStringView value, ValueType type) {
-    if (value.isEmpty() || value.size() > kMaximumCapturedLength)
+    if (value.isEmpty() || value.size() > maximumCapturedLength(type))
         return false;
+    if (type == ValueType::Path) {
+        // A dialog path is an opaque display argument, never a lookup key.
+        // Keep Unicode, spaces, ampersands and separators verbatim. Quotes
+        // and line/control characters cannot escape the surrounding message.
+        for (const QChar ch : value)
+            if (ch.unicode() < 0x20 || ch.unicode() == 0x7f ||
+                ch == QLatin1Char('"') || ch.unicode() == 0x2028 ||
+                ch.unicode() == 0x2029)
+                return false;
+        return true;
+    }
     if (type == ValueType::Integer)
         return isInteger(value);
     if (type == ValueType::Number)
@@ -281,7 +299,7 @@ class Catalog final {
     }
 
   private:
-    // Numeric punctuation can also be a literal delimiter (for example the
+    // Captured punctuation can also be a literal delimiter (for example the
     // final period in "Value {v:number}."). Retry only bounded captures and
     // accept a split once the entire remaining pattern matches. The shared
     // step budget prevents ambiguous templates from stalling a paint call.
@@ -312,7 +330,7 @@ class Catalog final {
         }
         const QStringView nextLiteral(tokens[tokenIndex + 1].text);
         const qsizetype maximumEnd =
-            (std::min)(text.size(), position + kMaximumCapturedLength);
+            (std::min)(text.size(), position + maximumCapturedLength(token.type));
         for (qsizetype end = text.indexOf(nextLiteral, position + 1);
              end >= 0 && end <= maximumEnd;
              end = text.indexOf(nextLiteral, end + 1)) {
