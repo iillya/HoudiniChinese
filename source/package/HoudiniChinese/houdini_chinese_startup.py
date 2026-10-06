@@ -23,6 +23,10 @@ def ensure_loaded():
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.GetModuleHandleW.argtypes = [ctypes.c_wchar_p]
         kernel.GetModuleHandleW.restype = ctypes.c_void_p
+        # Portable packages may also be discovered by a Qt 5 build. Leave it
+        # untouched; never import PySide6 into a host using a different Qt.
+        if not kernel.GetModuleHandleW("Qt6Core.dll") or kernel.GetModuleHandleW("Qt5Core.dll"):
+            return None
         handle = kernel.GetModuleHandleW("HoudiniChineseHook.dll")
         if handle:
             _library = ctypes.WinDLL("HoudiniChineseHook.dll", handle=handle)

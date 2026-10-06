@@ -17,11 +17,12 @@ bool check(bool condition, const char *message) {
 } // namespace
 
 int main(int argc, char **argv) {
-    std::unordered_map<std::string, std::string> values;
+    HoudiniChineseJson::DictionaryDocument parsed;
+    const auto &values = parsed.translations;
     const std::string valid =
         "\xEF\xBB\xBF"
         R"({"description":"mentions translations first","metadata":{"n":1,"ok":true},"translations":{"Curly \u201cquote\u201d":"\u4e2d\u6587","Emoji":"\ud83d\ude00","Empty":""}})";
-    if (!check(HoudiniChineseJson::parseTranslations(valid, values),
+    if (!check(HoudiniChineseJson::parseDictionaryDocument(valid, parsed) && parsed.hasTranslations,
                "valid document parses") ||
         !check(values.at("Curly \xE2\x80\x9Cquote\xE2\x80\x9D") ==
                    "\xE4\xB8\xAD\xE6\x96\x87",
@@ -70,30 +71,30 @@ int main(int argc, char **argv) {
         return 1;
 
     const auto original = values;
-    if (!check(!HoudiniChineseJson::parseTranslations(
-                   R"({"translations":{"Good":"ok","Broken":)", values),
+    if (!check(!HoudiniChineseJson::parseDictionaryDocument(
+                   R"({"translations":{"Good":"ok","Broken":)", parsed),
                "truncated document is rejected") ||
         !check(values == original,
                "failed parse leaves destination unchanged") ||
-        !check(!HoudiniChineseJson::parseTranslations(
-                   R"({"translations":{"Bad":"\ud800"}})", values),
+        !check(!HoudiniChineseJson::parseDictionaryDocument(
+                   R"({"translations":{"Bad":"\ud800"}})", parsed),
                "unpaired surrogate is rejected") ||
-        !check(!HoudiniChineseJson::parseTranslations(
-                   R"({"translations":{},"translations":{}})", values),
+        !check(!HoudiniChineseJson::parseDictionaryDocument(
+                   R"({"translations":{},"translations":{}})", parsed),
                "duplicate translations property is rejected") ||
         !check(!HoudiniChineseJson::parseDictionaryDocument(
                    R"({"templates":{},"templates":{}})", complete),
                "duplicate templates property is rejected") ||
-        !check(!HoudiniChineseJson::parseTranslations(
-                   R"({"translations":{"Bad":1}})", values),
+        !check(!HoudiniChineseJson::parseDictionaryDocument(
+                   R"({"translations":{"Bad":1}})", parsed),
                "non-string translation is rejected") ||
-        !check(!HoudiniChineseJson::parseTranslations(
-                   R"({"translations":{"Same":"one","Same":"two"}})", values),
+        !check(!HoudiniChineseJson::parseDictionaryDocument(
+                   R"({"translations":{"Same":"one","Same":"two"}})", parsed),
                "duplicate translation key is rejected") ||
-        !check(!HoudiniChineseJson::parseTranslations(
+        !check(!HoudiniChineseJson::parseDictionaryDocument(
                    std::string("{\"translations\":{\"Bad\":\"") + "\xC0\xAF" +
                        "\"}}",
-                   values),
+                   parsed),
                "invalid UTF-8 is rejected")) {
         return 1;
     }

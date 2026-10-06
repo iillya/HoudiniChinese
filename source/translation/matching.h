@@ -9,6 +9,8 @@
 
 namespace HoudiniChineseMatching {
 
+inline constexpr int kMaximumFuzzyTextLength = 192;
+
 struct Options {
     bool enabled = true;
     int threshold = 90; // Strictly greater than this percentage.
@@ -42,7 +44,7 @@ inline QString nameKey(const QString &text) {
 // A deliberately bounded domain for automatic typo matching. Punctuation,
 // expressions, paths and variable placeholders require exact/template lookup.
 inline bool eligible(const QString &text) {
-    if (text.size() <= 5 || text.size() > 192) return false;
+    if (text.size() <= 5 || text.size() > kMaximumFuzzyTextLength) return false;
     int letters = 0;
     for (QChar ch : text) {
         if (ch >= QLatin1Char('a') && ch <= QLatin1Char('z')) ++letters;
@@ -198,10 +200,14 @@ public:
             const Entry &entry = entries_[static_cast<size_t>(id)];
             const int n = static_cast<int>(key.size());
             const int m = static_cast<int>(entry.text.size());
+            // Keep the DP's fixed storage bound explicit at the point of use,
+            // even if candidate eligibility changes independently later.
+            if (n <= 0 || n > kMaximumFuzzyTextLength ||
+                m <= 0 || m > kMaximumFuzzyTextLength) return {};
             const int maximum = std::max(n, m);
             const int limit = (100 - floor) * maximum / 100;
             if (std::abs(n - m) > limit || entry.guard != guard) continue;
-            std::array<int, 193> previous{}, current{};
+            std::array<int, kMaximumFuzzyTextLength + 1> previous{}, current{};
             for (int j = 0; j <= m; ++j) previous[j] = j;
             bool rejected = false;
             for (int i = 1; i <= n; ++i) {
@@ -217,8 +223,10 @@ public:
                 previous.swap(current);
                 if (minimum > limit) { rejected = true; break; }
             }
-            if (rejected || previous[m] > limit) continue;
-            const double score = 100.0 * (maximum - previous[m]) / maximum;
+            if (rejected) continue;
+            const int distance = previous.at(static_cast<size_t>(m));
+            if (distance > limit) continue;
+            const double score = 100.0 * (maximum - distance) / maximum;
             if (score > best) {
                 if (entry.translation != winner) second = best;
                 best = score; winner = entry.translation;

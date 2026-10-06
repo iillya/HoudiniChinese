@@ -392,17 +392,6 @@ class Parser final {
     size_t position_ = 0;
 };
 
-inline bool
-parseTranslations(const std::string &json,
-                  std::unordered_map<std::string, std::string> &translations) {
-    DictionaryDocument document;
-    if (!Parser(json).parseDictionaryDocument(document) ||
-        !document.hasTranslations)
-        return false;
-    translations = std::move(document.translations);
-    return true;
-}
-
 inline bool parseDictionaryDocument(const std::string &json,
                                     DictionaryDocument &document) {
     return Parser(json).parseDictionaryDocument(document);

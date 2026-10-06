@@ -25,6 +25,79 @@ namespace {
 const QString sourceText = QStringLiteral("File");
 const QString displayText = QStringLiteral("文件与项目设置");
 
+QString legacyObservedText;
+int legacyObservedStyle = 0;
+QPointF legacyObservedPosition;
+std::array<QColor, 5> legacyObservedColors;
+std::array<int, 4> legacyObservedSelection;
+
+void legacyLayoutProbe(void *, const QPointF &position, QTextLayout *layout,
+    const QColor &color, int style, const QColor &styleColor, const QColor &anchorColor,
+    const QColor &selectionColor, const QColor &selectedTextColor,
+    int selectionStart, int selectionEnd, int lineStart, int lineCount) {
+    legacyObservedText = layout->text();
+    legacyObservedStyle = style;
+    legacyObservedPosition = position;
+    legacyObservedColors = {color, styleColor, anchorColor, selectionColor, selectedTextColor};
+    legacyObservedSelection = {selectionStart, selectionEnd, lineStart, lineCount};
+}
+
+void legacyDocumentProbe(void *, const QPointF &position, QTextDocument *document,
+    const QColor &color, int style, const QColor &styleColor, const QColor &anchorColor,
+    const QColor &selectionColor, const QColor &selectedTextColor, int selectionStart, int selectionEnd) {
+    legacyObservedText = document->toPlainText();
+    legacyObservedStyle = style;
+    legacyObservedPosition = position;
+    legacyObservedColors = {color, styleColor, anchorColor, selectionColor, selectedTextColor};
+    legacyObservedSelection = {selectionStart, selectionEnd, 0, -1};
+}
+
+void verifyLegacyQuickAdapters() {
+    const QPointF position(13.5, 27.25);
+    const std::array<QColor, 5> colors = {Qt::red, Qt::green, Qt::blue, Qt::yellow, Qt::cyan};
+    QTextLayout layout(sourceText);
+    layout.beginLayout();
+    layout.createLine().setLineWidth(1000);
+    layout.endLayout();
+    QTextDocument document(sourceText);
+    g_legacyQuickLayout = legacyLayoutProbe;
+    g_legacyQuickDocument = legacyDocumentProbe;
+    g_enabled.store(true);
+    const auto invoke = [&](int selectionStart) {
+        hookedLegacyQuickLayout(nullptr, position, &layout, colors[0], 3,
+            colors[1], colors[2], colors[3], colors[4], selectionStart, -1, 0, -1);
+        assert(legacyObservedPosition == position && legacyObservedColors == colors);
+        assert(legacyObservedStyle == 3 && legacyObservedSelection[0] == selectionStart);
+        assert(legacyObservedSelection[1] == -1 && legacyObservedSelection[2] == 0 &&
+               legacyObservedSelection[3] == -1);
+    };
+    {
+        ScopedQuickDisplayText owner;
+        invoke(-1);
+        assert(legacyObservedText == displayText && layout.text() == sourceText);
+        invoke(1);
+        assert(legacyObservedText == sourceText);
+        hookedLegacyQuickDocument(nullptr, position, &document, colors[0], 2,
+            colors[1], colors[2], colors[3], colors[4], -1, -1);
+        assert(legacyObservedText == displayText && document.toPlainText() == sourceText);
+        assert(legacyObservedPosition == position && legacyObservedColors == colors && legacyObservedStyle == 2);
+        {
+            TextScope input(TextRole::UserValue);
+            invoke(-1);
+            assert(legacyObservedText == sourceText);
+        }
+        g_enabled.store(false);
+        invoke(-1);
+        assert(legacyObservedText == sourceText);
+    }
+    g_enabled.store(true);
+    invoke(-1);
+    assert(legacyObservedText == sourceText);
+    g_legacyQuickLayout = nullptr;
+    g_legacyQuickDocument = nullptr;
+    std::cout << "PASS: Qt 6.5 legacy Quick layout/document ABI, colors, selection, input and English restore\n";
+}
+
 void prepareDictionary() {
     const std::pair<const char *, const char *> entries[] = {
         {"File", "文件与项目设置"}, {"Edit", "编辑选项"},
@@ -653,6 +726,7 @@ int main(int argc, char **argv) {
     verifyNativeElision();
     verifyDialogTemplates();
     verifyExportAndInput();
+    verifyLegacyQuickAdapters();
     exerciseCaptureAndShortcutBoundaries();
     g_enabled.store(false);
     std::cout << "metrics_regression: PASS\n";

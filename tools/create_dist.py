@@ -18,6 +18,10 @@ DICTIONARY_NAMES = (
 )
 STARTUP_SCRIPTS = ("pythonrc.py", "uiready.py", "houdini_chinese_startup.py")
 LICENSE_FILES = {"LICENSE.txt": "LICENSE", "Detours.txt": "source/detours/LICENSE.md"}
+RELEASE_ARCHIVE = re.compile(
+    r"HoudiniChinese-(?:v\d+\.\d+\.\d+-)?"
+    r"(?:Houdini-\d+\.\d+\.\d+(?:\.\d+)?|Qt6-x64)\.zip"
+)
 
 
 def unique_object(pairs):
@@ -66,6 +70,18 @@ def stage_dictionaries(source: Path, package: Path) -> None:
         json.dumps([p.name for p in files], ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def prune_previous_packages(destination: Path, current: Path) -> None:
+    """Keep the completed release; preserve unrelated files and tagged experiments."""
+    directory = destination.resolve()
+    current = current.resolve()
+    for candidate in directory.iterdir():
+        if (RELEASE_ARCHIVE.fullmatch(candidate.name)
+                and candidate.is_file() and not candidate.is_symlink()
+                and candidate.resolve().parent == directory
+                and candidate.resolve() != current):
+            candidate.unlink()
+
+
 def create_dist(package: Path, destination: Path, version: str, *, tag: str = "") -> Path:
     if not re.fullmatch(r"\d+\.\d+\.\d+(?:\.\d+)?", version):
         raise ValueError("Expected a full numeric Houdini build version")
@@ -110,7 +126,8 @@ def create_dist(package: Path, destination: Path, version: str, *, tag: str = ""
             raise FileNotFoundError(asset)
     destination.mkdir(parents=True, exist_ok=True)
     suffix = f"-{tag}" if tag else ""
-    target = destination / f"HoudiniChinese-v{plugin_version}-Houdini-{version}{suffix}.zip"
+    family = "Qt6-x64" if identity.get("compatibility_policy") == "adaptive-symbols-v2" else f"Houdini-{version}"
+    target = destination / f"HoudiniChinese-v{plugin_version}-{family}{suffix}.zip"
     # Finish the archive before replacing a previous package. Never include
     # runtime INI files, capture output, build intermediates or personal data.
     with tempfile.NamedTemporaryFile(dir=destination, suffix=".zip", delete=False) as file:
@@ -122,6 +139,9 @@ def create_dist(package: Path, destination: Path, version: str, *, tag: str = ""
         temporary.replace(target)
     finally:
         temporary.unlink(missing_ok=True)
+    # A failed validation or ZIP write must leave every existing release intact.
+    if not tag:
+        prune_previous_packages(destination, target)
     return target
 
 

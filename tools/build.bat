@@ -5,7 +5,7 @@ rem Houdini 中文汉化 - version-aware Windows build
 rem
 rem Optional environment variables:
 rem   HFS                       Target Houdini installation.
-rem   QT6_BASELINE              Matching Qt 6 x64 MSVC SDK.
+rem   QT6_BASELINE              Qt 6 x64 MSVC SDK no newer than the runtime.
 rem   HOUDINI_CHINESE_OUT       Output directory (default: build\out).
 rem ===========================================================================
 
@@ -69,19 +69,22 @@ if defined QT6_BASELINE if not exist "%QT6_BASELINE%\lib\Qt6Core.lib" (
     exit /b 1
 )
 set "QT=%QT6_BASELINE%"
+rem Prefer the oldest retained Qt 6 baseline to widen public-ABI coverage.
+if not exist "%QT%\lib\Qt6Core.lib" for /d %%Q in ("%ROOT%\..\_ThirdParty\Qt\6.5.3\msvc*_64") do if exist "%%~fQ\lib\Qt6Core.lib" set "QT=%%~fQ"
 if not exist "%QT%\lib\Qt6Core.lib" if exist "%ROOT%\..\_ThirdParty\Qt\%QTVERSION%\msvc2022_64\lib\Qt6Core.lib" set "QT=%ROOT%\..\_ThirdParty\Qt\%QTVERSION%\msvc2022_64"
 if not exist "%QT%\lib\Qt6Core.lib" for /d %%Q in ("%ROOT%\..\_ThirdParty\Qt\%QTVERSION%\msvc*_64") do if exist "%%~fQ\lib\Qt6Core.lib" set "QT=%%~fQ"
 if not exist "%QT%\lib\Qt6Core.lib" if exist "%ROOT%\third_party\qt6sdk\lib\Qt6Core.lib" set "QT=%ROOT%\third_party\qt6sdk"
 if not exist "%QT%\lib\Qt6Core.lib" (
-    echo [ERROR] Matching Qt %QTVERSION% x64 MSVC SDK not found.
-    echo Set QT6_BASELINE to the SDK used by Houdini %HVER%.
+    echo [ERROR] Compatible Qt 6 x64 MSVC SDK not found.
+    echo Set QT6_BASELINE to a Qt 6 SDK no newer than runtime %QTVERSION%.
     exit /b 1
 )
 
 set "QTSDKVERSION="
 for /f "usebackq delims=" %%V in (`powershell -NoProfile -Command "$v = [version](Get-Item -LiteralPath (Join-Path $env:QT 'bin\Qt6Core.dll')).VersionInfo.FileVersion; '{0}.{1}.{2}' -f $v.Major,$v.Minor,$v.Build"`) do set "QTSDKVERSION=%%V"
-if /I not "%QTSDKVERSION%"=="%QTVERSION%" (
-    echo [ERROR] Qt SDK %QTSDKVERSION% does not match Houdini Qt runtime %QTVERSION%.
+python -c "import sys; c=tuple(map(int,sys.argv[1].split('.'))); r=tuple(map(int,sys.argv[2].split('.'))); sys.exit(0 if c[0]==r[0]==6 and c<=r else 1)" "%QTSDKVERSION%" "%QTVERSION%"
+if errorlevel 1 (
+    echo [ERROR] Qt SDK %QTSDKVERSION% requires a compatible newer runtime; host is %QTVERSION%.
     exit /b 1
 )
 
@@ -112,8 +115,8 @@ rem and every descendant for links/junctions. Existing unmarked data is refused.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0prepare_build_output.ps1" -ProjectRoot "%ROOT%" -OutputDirectory "%OUT%"
 if errorlevel 1 exit /b 1
 
-echo === Target: Houdini %HVER%, Qt %QTVERSION%, %CPPSTD% ===
-python "%ROOT%\tools\generate_engine_metadata.py" "%HFS%" "%QTVERSION%" "%OBJDIR%"
+echo === HDK: Houdini %HFULL%; Qt SDK: %QTSDKVERSION%; host Qt: %QTVERSION%; %CPPSTD% ===
+python "%ROOT%\tools\generate_engine_metadata.py" "%HFS%" "%QTSDKVERSION%" "%OBJDIR%"
 if errorlevel 1 exit /b 1
 set /p ENGINE_NAME=<"%OBJDIR%\engine_name.txt"
 rc /nologo /fo "%OBJDIR%\engine.res" "%OBJDIR%\engine.rc"
@@ -172,7 +175,7 @@ link /nologo /DLL "%OBJDIR%\hook.obj" "%OBJDIR%\engine.res" ^
    /IMPLIB:"%OBJDIR%\HoudiniChineseHook.lib" ^
    /LIBPATH:"%HFS%\custom\houdini\dsolib" ^
    "%OBJDIR%\detours.lib" ^
-   libUT.lib ^
+   libUT.lib delayimp.lib /DELAYLOAD:libUT.dll ^
    "%QT%\lib\Qt6Core.lib" "%QT%\lib\Qt6Gui.lib" "%QT%\lib\Qt6Widgets.lib" "%QT%\lib\Qt6Qml.lib" "%QT%\lib\Qt6Quick.lib" ^
    user32.lib psapi.lib version.lib
 if errorlevel 1 exit /b 1
@@ -182,7 +185,7 @@ if not exist "%OUT%\package\HoudiniChinese\bin" mkdir "%OUT%\package\HoudiniChin
 if errorlevel 1 exit /b 1
 python "%ROOT%\tools\generate_package_json.py" ^
    "%ROOT%\source\package\HoudiniChinese.template.json" ^
-   "%OUT%\package\HoudiniChinese.json" "%HVER%"
+   "%OUT%\package\HoudiniChinese.json"
 if errorlevel 1 exit /b 1
 copy /Y "%OUT%\HoudiniChineseHook.dll" "%OUT%\package\HoudiniChinese\HoudiniChineseHook.dll" >nul
 if errorlevel 1 exit /b 1
@@ -203,6 +206,15 @@ for /d %%P in ("%HFS%\houdini\python*libs") do (
 if not defined HC_PYTHON_STAGED (
     echo [ERROR] Could not find the target Houdini Python startup directory.
     exit /b 1
+)
+rem Python startup has no Python C ABI dependency. Ship both official Qt 6
+rem Python families so loading a scene also notifies the same native engine.
+for %%P in (python3.11libs python3.13libs) do (
+    if not exist "%OUT%\package\HoudiniChinese\%%P" mkdir "%OUT%\package\HoudiniChinese\%%P"
+    for %%S in (pythonrc.py uiready.py houdini_chinese_startup.py) do (
+        copy /Y "%ROOT%\source\package\HoudiniChinese\%%S" "%OUT%\package\HoudiniChinese\%%P\%%S" >nul
+        if errorlevel 1 exit /b 1
+    )
 )
 
 echo Build complete for Houdini %HVER%:

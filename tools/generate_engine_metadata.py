@@ -54,8 +54,8 @@ def define(path: Path, name: str) -> str:
 
 
 def generate(hfs: Path, qt: str, output: Path) -> dict:
-    if not re.fullmatch(r"[56]\.\d+\.\d+", qt):
-        raise ValueError("Expected a full Qt 5/6 version")
+    if not re.fullmatch(r"6\.\d+\.\d+", qt):
+        raise ValueError("Expected a full Qt 6 version")
     include = hfs / "toolkit/include"
     sys = include / "SYS/SYS_Version.h"
     hdk = int(define(include / "UT/UT_HDKVersion.h", "HDK_API_VERSION"))
@@ -68,12 +68,15 @@ def generate(hfs: Path, qt: str, output: Path) -> dict:
     # identity before execution rather than encoding the ABI into its filename.
     name = "HoudiniChineseEngine.dll"
     plugin_version = release_version()
-    identity = dict(schema="houdini-chinese-engine-v1", protocol=1, machine="x64",
+    identity = dict(schema="houdini-chinese-engine-v2", protocol=2, machine="x64",
                     hdk_api=hdk, qt=qt, built_with_houdini=".".join(map(str, version)),
                     engine=name, plugin_version=plugin_version,
+                    compatibility_policy="adaptive-symbols-v2",
+                    minimum_qt=qt, hdk_object_policy="matching-hdk-series-stub",
+                    python_startup=["3.11", "3.13"],
                     coverage="requires_runtime_scenario_validation")
     output.mkdir(parents=True, exist_ok=True)
-    values = [0x48434331, 1, 0x8664, hdk, *qversion, *version]
+    values = [0x48434331, 2, 0x8664, hdk, *qversion, *version]
     (output / "engine.rc").write_text(
         '101 RCDATA\nBEGIN\n    ' + ', '.join(f'{value}L' for value in values) +
         '\nEND\n' + version_resource(plugin_version, name, "HoudiniChinese display translation engine"),

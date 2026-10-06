@@ -1,13 +1,14 @@
 # HoudiniChinese
 
-正式版 **v1.0.0**。当前完成编译、回归与实机加载验证的目标是 Windows x64
-Houdini 22.0.368 / Qt 6.8.3；Qt 5 引擎尚未发布。
+当前源码为 **v1.0.1 审核版**，面向 Windows x64 的 Houdini Qt 6 构建。
+默认以 Qt 6.5.3 为公共 ABI 基线，按运行时能力选择适配，不再锁定单个 Houdini 构建号。
+GitHub 上已发布的 v1.0.0 仍可用于回退；本地 `dist` 只保留最新正式安装包。Qt 5 引擎尚未发布。
 
 HoudiniChinese 是面向 Windows 版 Houdini Qt 6 x64 构建的
 纯显示层中文插件。它通过 Houdini 官方 Package 机制加载，不需要安装器，
-也不需要单独的中文启动器。仓库中的默认 Package 配置面向 Houdini 22.0，DLL 由源码构建生成；
-加载器先识别宿主环境，再校验包内引擎的 HDK API 和完整 Qt 版本。
-目前发布和实测的引擎仍是 Houdini 22.0.368 / Qt 6.8.3；不将其他版本标为已支持。
+也不需要单独的中文启动器。默认 Package 不设 Houdini 版本白名单，DLL 由源码构建生成。
+加载器检查架构、Qt 公共 ABI 兼容方向及组件一致性；原生入口按完整函数签名、
+RTTI 和虚函数表分别识别。某项私有入口不可用时保留其他可用翻译能力。
 
 ## 使用方式
 
@@ -35,7 +36,11 @@ Documents\houdiniX.Y\packages\
     |-- HoudiniChinese.ini        （首次运行自动生成）
     |-- dictionary_manifest.json
     |-- licenses\               （插件及 Detours 许可证）
-    |-- python3.13libs\          （按宿主 Python 目录生成）
+    |-- python3.11libs\          （Houdini 对应 Python 3.11 启动入口）
+    |   |-- pythonrc.py
+    |   |-- uiready.py
+    |   `-- houdini_chinese_startup.py
+    |-- python3.13libs\          （相同入口，供 Python 3.13 使用）
     |   |-- pythonrc.py
     |   |-- uiready.py
     |   `-- houdini_chinese_startup.py
@@ -67,33 +72,45 @@ Documents\houdiniX.Y\packages\
 - Houdini 原生文字在绘制与测宽阶段翻译；文字虚函数优先挂接实现入口，
   若近地址空间不足导致挂接失败，则恢复虚函数表和导入表入口，保证材质树等
   已有显示路径仍可翻译。备用路径覆盖虚函数与跨 DLL 调用，不覆盖全部内部直接调用。
-- 加载前检查实际 HDK API、Qt 各组件完整版本和引擎内嵌标识；引擎启动时再
-  校验编译与运行环境。匹配失败时不执行该引擎的代码，可通过加载器状态接口查询具体原因。
-- 当前实测环境为 Houdini 22.0.368、Windows x64、Qt 6.8.3。
+- 加载前检查实际架构、Qt 各组件完整版本的一致性和引擎内嵌标识；公共 Qt 运行库
+  不得早于编译基线。引擎直接启动与加载器共用宿主身份规则，再次校验公共能力、混用 Qt 和 stub。加载器状态接口可查询拒绝原因。
+- 需要构造或读取 `UT_StringHolder / UT_StringRef` 的适配另行要求 HDK API、Houdini 系列和 stub 身份一致；
+  HDK 不一致时仅停用相应适配，其他仅通过完整签名传递原生对象指针的入口仍分别识别。
 
 ## 版本兼容性
 
-构建脚本按安装内容发现 Windows x64 Qt 6 HDK，不维护人工版本白名单。
-当前运行实测仅为 Houdini 22.0.368 / Qt 6.8.3。同一发布系列、同 HDK API 和
-完整 Qt 版本可以选中同一引擎，不强制为每个日常构建重编译，但仍需场景反馈。
-加载器能识别 Qt 5/6，当前没有发布 Qt 5 引擎；识别能力不等于旧版本运行支持。
+兼容目标为 **Windows x64 / Houdini Qt 6 构建，Qt 6.5.3 及公共 ABI 兼容的后续运行库**。
+它要求兼容的 MSVC 运行环境和完整、未混用的宿主 Qt 组件。Qt 6 公共库保持同大版本向后
+二进制兼容；较新 SDK 编译的 DLL 不能据此加载进较旧 Qt。参考
+[Qt 的兼容性说明](https://doc.qt.io/qt-6.10/qt-releases.html)。
 
-每个生成包的 `enable` 表达式只允许目标 `major.minor` 版本加载。即使同一
-版本系列的日常构建使用不同 HDK API 标识，加载器也不会执行不匹配的引擎。
-HDK API 标识可能跨多个日常构建保持相同，不能等同于完整 Houdini 构建号；
-同 API、同 Qt 也不保证私有接口兼容。采用代表环境测试和实际用户诊断反馈，
-没有测试过的组合不宣称完整覆盖；alpha/beta 尤其不能仅由 API 标识推断兼容。
-Qt 私有布局接口还要求运行时版本与编译 SDK 完全一致。私有符号按能力逐项
-解析；某项符号不存在时保留原有其他入口及备用路径。诊断报告按功能列出绘制、
-测宽、布局和上下文的缺失入口。
+参照 ToolbagChinese 的动态识别和可选能力降级方式，移除了 Houdini 系列与日常构建的
+整体限制。已有 81 个逻辑 Hook 保留，私有适配仍按实际导出签名、RTTI 或虚表识别，
+不依赖固定内存地址或固定虚表槽位。Qt 6.5 的 `QQuickTextNode` 与较新
+`QSGInternalTextNode` 使用独立、签名正确的适配器，不将两种 ABI 强行互转。
+
+| 环境 | 当前验证状态 |
+| --- | --- |
+| Houdini 22.0.368 / Qt 6.8.3 | 同一 Qt 6.5.3 基线 DLL 已实机加载，菜单翻译与多次英文宽度恢复通过 |
+| Qt 6.5.3、Qt 6.8.3 独立运行库 | 实际插件加载与 Quick 普通/富文本绘制、输入保护、原始属性保留、英文恢复通过；包含 HDK 不匹配和缺失 UT 实现的测试 |
+| Houdini 21 Qt 6 构建 | 官方使用 Qt 6.5.3，已纳入加载与适配目标；该版本的私有界面尚未实机验证 |
+| 其他满足条件的 Houdini Qt 6 构建 | 按能力加载，缺失入口局部降级；需实际场景验证覆盖 |
+| Qt 5 构建或早于编译基线的 Qt 6 | 拒绝加载当前引擎 |
+
+Houdini 21 另有 Qt 5 构建，不能只看 Houdini 主版本判断，参考
+[Houdini 21 平台说明](https://www.sidefx.com/docs/houdini/news/21/platforms.html)。
+不将独立 Qt 测试等同于所有 Houdini 私有界面已验证，也不承诺未知私有 ABI 的完整覆盖。
+诊断报告列出实际 Quick ABI 变体、因 HDK 不匹配停用的适配及各功能缺失入口。
+非零 stub 构建仍要求相同 HDK、系列、完整构建和 Qt 版本，不扩大其 ABI 假设。
 
 ## 从源码构建
 
-安装 Visual Studio 2022 C++ Build Tools，并准备与目标 Houdini 完全匹配的
-Qt 6 x64 MSVC SDK，然后运行 `tools\build.bat`。脚本会自动读取 Houdini
-版本和 Qt DLL 版本；也可用 `HFS` 与 `QT6_BASELINE` 显式选择目标。可发布
-安装压缩包位于 `dist\HoudiniChinese-v插件版本-Houdini-完整版本号.zip`，例如
-`dist\HoudiniChinese-v1.0.0-Houdini-22.0.368.zip`。解压后将其中的 JSON 和
+安装 Visual Studio 2022 C++ Build Tools，准备 Houdini HDK 和 Qt 6 x64 MSVC SDK，
+然后运行 `tools\build.bat`。默认优先使用本地 Qt 6.5.3 SDK，公共 API 与 HDK 对象依赖分开。
+脚本读取 Houdini 与 Qt 版本，拒绝比宿主 Qt 更新的 SDK；可用 `HFS` 与 `QT6_BASELINE`
+显式选择构建环境，所选 Qt SDK 版本就是包内记录的最低运行库版本。可分发
+安装压缩包位于 `dist\HoudiniChinese-v插件版本-Qt6-x64.zip`，例如
+`dist\HoudiniChinese-v1.0.1-Qt6-x64.zip`。解压后将其中的 JSON 和
 `HoudiniChinese` 文件夹复制到 Houdini 的 `packages` 目录。
 `build\out\package\` 保留未压缩的测试暂存包，同级 DLL 只是构建产物。
 
@@ -103,11 +120,12 @@ Qt 6 x64 MSVC SDK，然后运行 `tools\build.bat`。脚本会自动读取 Houdi
 不能将项目根目录、源码目录或磁盘根目录作为输出。
 
 本机装有多个 Houdini 版本时，用 `HFS` 显式指定目标安装目录，并用
-`QT6_BASELINE` 选择完整版本匹配的 SDK；`HOUDINI_CHINESE_OUT` 可设置独立输出目录。
+`QT6_BASELINE` 选择不早于所用 API、且不晚于宿主的 SDK；`HOUDINI_CHINESE_OUT` 可设置独立输出目录。
 每个发布包只包含一个 `bin\HoudiniChineseEngine.dll`，内嵌资源记录 HDK、Qt 和
 Houdini 构建身份。两份 DLL 的 Windows 版本属性及 `engine.json` 统一记录插件版本，
 版本源为 `source/version.h`；ABI 协议版本保持独立。加载器先检查资源身份再执行引擎，
 不通过文件名猜测兼容性。安装包只含运行文件、词典及许可证，不含测试、日志或用户配置。
+新正式包完整生成后自动清理 `dist` 中旧命名规则的插件安装包；打包失败保留原包，其他文件不受影响。
 
 开发目录按职责划分：
 
@@ -117,7 +135,7 @@ source\
     hook.cpp             插件入口、显示适配与模块协调
     translation\         查词、缓存、模板、编码与临时显示布局
     hooks\               Hook 清单、安装、诊断、模块扫描及兼容性
-    ui\                  按钮、快捷键、设置与编辑焦点保护
+    ui\                  按钮、快捷键、设置与输入事件
     capture\             显式未翻译词条采集
     detours\             第三方挂接核心及许可证
 tools\                   构建、打包与诊断工具；build.bat 为编译入口
@@ -125,15 +143,21 @@ source\package\          Houdini Package 配置与 Python 启动入口
 tests\                   实际绘制/测宽、输入保护、包布局和发布清单回归
 source\translations\     五份正式词典（按发布清单打包）
 build\                   编译、测试及本地工具运行环境（Git 忽略）
-dist\                    按 Houdini 完整版本区分的安装压缩包（Git 忽略）
+dist\                    按插件版本及 Qt 大版本区分的安装压缩包（Git 忽略）
 ```
 
 运行 `tests\run_paint_boundary.bat` 验证控件、界面缓存、场景导出与字体测量边界。
 运行 `tests\run_core.bat` 编译并验证词典解析、UTF-8、模板、模糊匹配、缓存、
-布局、配置、挂载状态、重试和兼容性等 14 个独立模块回归。
+布局、配置、挂载状态、重试、虚表权限故障和兼容性等 15 个独立模块回归。
 运行 `tests\run_metrics_regression.bat` 验证实际 Hook 适配器、菜单/标签中英宽度恢复、字体变化和输入保护。
 构建后运行 `tests\run_package.bat`，检查打包清单、真实加载路径和引擎内嵌 ABI 资源；
 其中原生资源测试针对本机 Houdini 22.0.368 / Qt 6.8.3。测试不启动正式 Houdini。
+
+`tests\run_adaptive_runtime.ps1 -QtSdk "Qt SDK 路径" -TestBuild "构建输出目录"
+-Variant qt65-text-node` 在真实 Qt 6.5.3 中运行实际插件；Qt 6.8.3 使用
+`-Variant scene-graph-internal`。该独立测试模拟不同 HDK，缺少全部 UT 字符串实现，
+验证延迟依赖、适配选择、实际 Quick 图像变化、输入与源属性保护及英文图像恢复。
+所有测试宿主和 Qt DLL 仅位于 `build/tests`，不进入安装包。
 
 本地开发时可用 `tools\launch_houdini.ps1 -Hfs "Houdini 安装目录"` 启动 GUI；
 它仅清理子进程中的空 Houdini 环境变量和 Qt 测试环境，保留非空自定义搜索路径。
@@ -229,3 +253,20 @@ shortcut=F3
 加载器导出 `HoudiniChineseGetLoaderStatus`、`HoudiniChineseEnableHookDiagnostics` 和
 `HoudiniChineseRequestHookReport` 供接口诊断。包内启动脚本支持显式诊断输出目录；
 正常启动不保存界面截图或持续记录原文。自动边界和包测试通过不等于全部 Houdini 界面已通过验收。
+
+## v1.0.1 审核结果
+
+加载与引擎启动的宿主身份检查已统一；HDK 对象适配同时检查系列、stub 与相应构建身份，
+正常 Qt 6 宿主仍按能力适配。虚表挂载增加局部内存异常保护，即使检查后权限改变也会
+尝试恢复保护；已经成功发布的 Hook 不会因保护恢复失败而丢失原始调用入口。
+删除旧完整 Qt 相等判断、单独 HDK 数字判断、仅供测试使用的旧词典解析包装和重复路径读取实现。
+保留全部 81 个逻辑 Hook、五份词典及原有显示层翻译功能。
+
+MSVC 主体静态分析及严格编译通过，15 组核心回归、两套 Qt 的实际绘制/测宽、
+Quick 运行库、输入/导出保护、包布局和启动环境检查通过。`-HostStub 1` 可运行直接启动
+拒绝测试；同一测试能复现上一构建的检查绕过。详细范围、日志和性能样本见
+[AUDIT_2026-09-28.md](AUDIT_2026-09-28.md)。
+
+当前样本加载 107,351 条词条约 498 ms，进程私有内存增加约 92.1 MiB；缓存显示查词
+约 0.105 微秒/次。采集存储仅在显式采集时分配，按钮定位无常驻轮询；模块晚加载保留
+启动期每 2 秒、60 秒后每 15 秒的增量检查。微基准不代表所有工程的后台 CPU 或内存上限。

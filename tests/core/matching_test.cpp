@@ -58,6 +58,15 @@ static void compareExhaustive() {
 }
 int main(int argc, char **argv) {
     compareExhaustive();
+    Catalog bounded;
+    QString maximum(kMaximumFuzzyTextLength, QLatin1Char('a'));
+    bounded.add(maximum, QStringLiteral("最长词条"));
+    bounded.finalize();
+    QString typo = maximum;
+    typo[typo.size() - 1] = QLatin1Char('b');
+    assert(bounded.fuzzy(typo) == QStringLiteral("最长词条"));
+    assert(bounded.fuzzy(typo + QLatin1Char('b')).isEmpty());
+    assert(!eligible(maximum + QLatin1Char('a')));
     Catalog catalog;
     catalog.add("Concrete", "混凝土");
     catalog.add("Rough Glass", "粗糙玻璃");

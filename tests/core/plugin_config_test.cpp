@@ -4,7 +4,7 @@
 #include <QtCore/QFile>
 #include <QtCore/QSettings>
 #include <QtCore/QTemporaryDir>
-#include <QtTest/QTest>
+#include <QtTest/qtestkeyboard.h>
 #include <QtWidgets/QApplication>
 
 #include <cassert>
@@ -107,7 +107,7 @@ int main(int argc, char **argv) {
         auto *dialog = new HoudiniChineseHotkeyDialog(nullptr, current, configPath);
         auto *reset = dialog->findChild<QPushButton *>(QStringLiteral("hotkeyReset"));
         assert(reset);
-        QTest::mouseClick(reset, Qt::LeftButton);
+        reset->click();
         assert(current == QKeySequence(Qt::Key_F8));
         dialog->close();
         assert(HoudiniChineseConfig::load(configPath).toggleShortcut == current);
@@ -118,14 +118,14 @@ int main(int argc, char **argv) {
         auto *capture = dialog->findChild<QPushButton *>(QStringLiteral("hotkeyCapture"));
         auto *save = dialog->findChild<QPushButton *>(QStringLiteral("hotkeyAccept"));
         assert(capture && save);
-        QTest::mouseClick(capture, Qt::LeftButton);
+        capture->click();
         assert(!save->isEnabled());
         QTest::keyClick(capture, Qt::Key_QuoteLeft, Qt::ShiftModifier);
         assert(!save->isEnabled()); // Reserved capture command cannot be reassigned.
         QTest::keyClick(capture, Qt::Key_F9, Qt::AltModifier);
         assert(save->isEnabled());
         assert(current == QKeySequence(Qt::Key_F8)); // Pending until Save.
-        QTest::mouseClick(save, Qt::LeftButton);
+        save->click();
         assert(current == QKeySequence(QStringLiteral("Alt+F9")));
         assert(HoudiniChineseConfig::load(configPath).toggleShortcut == current);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -136,8 +136,8 @@ int main(int argc, char **argv) {
         auto *dialog = new HoudiniChineseHotkeyDialog(nullptr, current, blockedPath);
         auto *reset = dialog->findChild<QPushButton *>(QStringLiteral("hotkeyReset"));
         auto *save = dialog->findChild<QPushButton *>(QStringLiteral("hotkeyAccept"));
-        QTest::mouseClick(reset, Qt::LeftButton);
-        QTest::mouseClick(save, Qt::LeftButton);
+        reset->click();
+        save->click();
         assert(current == QKeySequence(QStringLiteral("Alt+F9")));
         assert(!dialog->findChild<QLabel *>(QStringLiteral("hotkeyError"))->text().isEmpty());
         delete dialog;

@@ -71,6 +71,7 @@
 #include <intrin.h>
 
 #include "hooks/hook_lifecycle.h"
+#include "hooks/host_runtime.h"
 #include "translation/display_text.h"
 #include "translation/matching.h"
 #include "translation/display_text_layout.h"
@@ -83,6 +84,7 @@
 #include "ui/input_events.h"
 
 #include "hooks/hook_registry.h"
+#include "hooks/hook_variants.h"
 #include "hooks/hook_diagnostics.h"
 #include "hooks/import_hook.h"
 #include "hooks/font_metric_boundary.h"
@@ -105,7 +107,7 @@
 #include <UT/UT_HDKVersion.h>
 #include <SYS/SYS_Version.h>
 #include <UT/UT_StringHolder.h>
-#include <UI/UI_DeviceEvent.h>
+class UI_DeviceEvent;
 
 #include <cwchar>
 #include <cstring>
@@ -114,6 +116,7 @@
 #include <algorithm>
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <type_traits>
 #include <unordered_map>
@@ -188,7 +191,9 @@ QString findDictionaryExact(const QString &key) {
 bool g_hooksInstalled = false;
 HMODULE g_moduleHandle = nullptr;
 
-QKeySequence g_toggleShortcut = HoudiniChineseConfig::defaultToggleShortcut();
+// Construct the Qt shortcut only after QApplication exists, on its GUI thread.
+// A global QKeySequence constructor would run under the Windows loader lock.
+std::optional<QKeySequence> g_toggleShortcut;
 bool g_hotkeyDialogOpen = false;
 QPointer<HoudiniChineseHotkeyDialog> g_hotkeyDialog;
 QString g_configPath;
@@ -328,21 +333,76 @@ void captureUntranslatedOnce();
 void redrawAllHoudiniWindows();
 void rememberQtWindow(QWindow *window);
 
-bool isSupportedGuiHost() {
-    wchar_t path[MAX_PATH] = {};
-    const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
-    if (!length || length >= MAX_PATH)
-        return false;
-    const wchar_t *name = wcsrchr(path, L'\\');
-    name = name ? name + 1 : path;
-    return _wcsicmp(name, L"houdini.exe") == 0 ||
-           _wcsicmp(name, L"houdinifx.exe") == 0 ||
-           _wcsicmp(name, L"houdinicore.exe") == 0;
+struct HostVersionSnapshot final {
+    HoudiniChineseEngine::Identity identity;
+    bool valid = false;
+};
+
+const HostVersionSnapshot &hostVersionSnapshot() noexcept {
+    // The executable's version is immutable during a process. Never read its
+    // resource from a draw/measurement hook, including the HDK object guard.
+    static const HostVersionSnapshot snapshot = []() noexcept {
+        HostVersionSnapshot result;
+        try {
+            const auto path = HoudiniChineseHost::modulePath(nullptr);
+            result.valid = HoudiniChineseHost::isGuiExecutable(path) &&
+                HoudiniChineseHost::readHoudiniVersion(path, result.identity);
+        } catch (...) {} // Failed inspection disables the engine conservatively.
+        return result;
+    }();
+    return snapshot;
+}
+
+HoudiniChineseEngine::Identity compiledIdentity() noexcept {
+    HoudiniChineseEngine::Identity result;
+    result.hdk = HDK_API_VERSION;
+    result.qtMajor = QT_VERSION_MAJOR; result.qtMinor = QT_VERSION_MINOR;
+    result.qtPatch = QT_VERSION_PATCH;
+    result.houdiniMajor = SYS_VERSION_MAJOR_INT; result.houdiniMinor = SYS_VERSION_MINOR_INT;
+    result.houdiniBuild = SYS_VERSION_BUILD_INT; result.houdiniPatch = SYS_VERSION_PATCH_INT;
+    return result;
+}
+
+unsigned runtimeHdkApi() noexcept {
+    using GetHdk = unsigned (__cdecl *)();
+    HMODULE ut = GetModuleHandleW(L"libUT.dll");
+    const auto getHdk = ut ? reinterpret_cast<GetHdk>(
+        GetProcAddress(ut, "?UTgetHDKAPIVersion@@YAIXZ")) : nullptr;
+    return getHdk ? getHdk() : 0;
+}
+
+bool hasMatchingHdkObjects() noexcept {
+    const auto &snapshot = hostVersionSnapshot();
+    auto host = snapshot.identity;
+    host.hdk = runtimeHdkApi();
+    return snapshot.valid && HoudiniChineseEngine::hasMatchingHdkObjects(compiledIdentity(), host);
+}
+
+bool hasConsistentQtComponents() noexcept {
+    // Static dependencies are already loaded before explicit engine startup.
+    // Keep resource I/O out of subsequent startup checks and all paint hooks.
+    static const bool consistent = []() noexcept {
+        try {
+            const auto qt = HoudiniChineseEngine::parseQtVersion(qVersion());
+            auto host = hostVersionSnapshot().identity;
+            host.qtMajor = qt.major; host.qtMinor = qt.minor; host.qtPatch = qt.patch;
+            return qt.valid && HoudiniChineseHost::hasConsistentQtComponents(
+                HoudiniChineseHost::modulePath(nullptr), host);
+        } catch (...) { return false; }
+    }();
+    return consistent;
 }
 
 bool isCompatibleRuntime() noexcept {
-    return HoudiniChineseCompatibility::isCompatibleRuntime(
-        HDK_API_VERSION, UTgetHDKAPIVersion(), QT_VERSION_MAJOR, QT_VERSION_STR,
+    const auto &snapshot = hostVersionSnapshot();
+    const auto qt = HoudiniChineseEngine::parseQtVersion(qVersion());
+    if (!snapshot.valid || !qt.valid || GetModuleHandleW(L"Qt5Core.dll")) return false;
+    auto host = snapshot.identity;
+    host.hdk = runtimeHdkApi();
+    host.qtMajor = qt.major; host.qtMinor = qt.minor; host.qtPatch = qt.patch;
+    return HoudiniChineseEngine::matches(compiledIdentity(), host) && hasConsistentQtComponents() &&
+        HoudiniChineseCompatibility::isCompatibleRuntime(
+        QT_VERSION_MAJOR, QT_VERSION_STR,
         qVersion(), GetModuleHandleW(L"Qt6Core.dll") != nullptr,
         GetModuleHandleW(L"Qt6Gui.dll") != nullptr,
         GetModuleHandleW(L"Qt6Widgets.dll") != nullptr);
@@ -1989,6 +2049,7 @@ const UT_StringHolder *guardedStringChooserEntry(void *query, int index) {
 }
 
 const char *guardedStringChooserEntryText(void *query, int index) {
+    if (!hasMatchingHdkObjects()) return nullptr;
     __try {
         const UT_StringHolder *entry = guardedStringChooserEntry(query, index);
         return entry ? entry->c_str() : nullptr;
@@ -2405,6 +2466,7 @@ UT_StringHolder *hookedUIHelpFeelGetText(void *self, UT_StringHolder *result,
 }
 
 bool installUIHelpFeelGetTextHook() {
+    if (!hasMatchingHdkObjects()) return false;
     if (g_uiHelpFeelGetTextHookInstalled)
         return true;
     HMODULE ui = GetModuleHandleW(L"libUI.dll");
@@ -2847,6 +2909,7 @@ void toggleLanguage() {
 }
 
 void openHotkeyDialog() {
+    if (!g_toggleShortcut) return;
     if (g_hotkeyDialog && g_hotkeyDialog->isVisible()) {
         g_hotkeyDialog->raise();
         g_hotkeyDialog->activateWindow();
@@ -2859,7 +2922,7 @@ void openHotkeyDialog() {
     HoudiniChineseHotkeyDialog *dialog = nullptr;
     try {
         dialog = new HoudiniChineseHotkeyDialog(
-            QApplication::activeWindow(), g_toggleShortcut, g_configPath);
+            QApplication::activeWindow(), *g_toggleShortcut, g_configPath);
     } catch (...) {
         g_hotkeyDialogOpen = false;
         return; // A failed optional dialog must not escape the Qt callback.
@@ -2955,6 +3018,14 @@ using QSGInlineAddTextDocumentFn = void(__fastcall *)(void *, QPointF,
                                                       QTextDocument *, int,
                                                       int);
 QSGInlineAddTextDocumentFn g_qsgInlineAddTextDocument = nullptr;
+using LegacyQuickLayoutFn = void (*)(void *, const QPointF &, QTextLayout *,
+    const QColor &, int, const QColor &, const QColor &, const QColor &,
+    const QColor &, int, int, int, int);
+using LegacyQuickDocumentFn = void (*)(void *, const QPointF &, QTextDocument *,
+    const QColor &, int, const QColor &, const QColor &, const QColor &,
+    const QColor &, int, int);
+LegacyQuickLayoutFn g_legacyQuickLayout = nullptr;
+LegacyQuickDocumentFn g_legacyQuickDocument = nullptr;
 using QQuickTextUpdateLayoutFn = void(__fastcall *)(void *);
 using QQuickTextUpdatePaintNodeFn = void *(__fastcall *)(void *, void *,
                                                          void *);
@@ -3069,15 +3140,8 @@ QString displayQuickSceneGraphTranslation(const QString &text) {
     return displayQuickLabelTranslation(text);
 }
 
-void __fastcall hookedQSGInlineAddTextLayout(void *node, QPointF position,
-                                             QTextLayout *layout,
-                                             int selectionStart,
-                                             int selectionCount, int lineStart,
-                                             int lineCount) {
-    HC_OBSERVE(hookedQSGInlineAddTextLayout);
-    if (!g_qsgInlineAddTextLayout)
-        return;
-
+std::unique_ptr<QTextLayout> makeQuickSceneGraphDisplayLayout(QTextLayout *layout,
+    int &selectionStart, int &selectionCount, int lineStart, int &lineCount) {
     const bool wholeLayout =
         layout && lineStart == 0 &&
         (lineCount == -1 || lineCount == layout->lineCount());
@@ -3093,17 +3157,35 @@ void __fastcall hookedQSGInlineAddTextLayout(void *node, QPointF position,
         if (!translated.isEmpty()) {
             auto display = HoudiniChineseTextLayout::makeDisplayLayout(layout, translated);
             if (display) {
-                g_qsgInlineAddTextLayout(
-                    node, position, display.get(), comboDisplay ? -1 : selectionStart,
-                    comboDisplay ? -1 : selectionCount, lineStart,
-                    lineCount == -1 ? -1 : display->lineCount());
-                return;
+                if (comboDisplay) selectionStart = selectionCount = -1;
+                if (lineCount != -1) lineCount = display->lineCount();
+                return display;
             }
         }
     }
 
-    g_qsgInlineAddTextLayout(node, position, layout, selectionStart,
-                             selectionCount, lineStart, lineCount);
+    return {};
+}
+
+void __fastcall hookedQSGInlineAddTextLayout(void *node, QPointF position,
+    QTextLayout *layout, int selectionStart, int selectionCount, int lineStart, int lineCount) {
+    HC_OBSERVE(hookedQSGInlineAddTextLayout);
+    if (!g_qsgInlineAddTextLayout) return;
+    auto display = makeQuickSceneGraphDisplayLayout(layout, selectionStart, selectionCount, lineStart, lineCount);
+    g_qsgInlineAddTextLayout(node, position, display ? display.get() : layout,
+                            selectionStart, selectionCount, lineStart, lineCount);
+}
+
+void hookedLegacyQuickLayout(void *node, const QPointF &position, QTextLayout *layout,
+    const QColor &color, int style, const QColor &styleColor, const QColor &anchorColor,
+    const QColor &selectionColor, const QColor &selectedTextColor,
+    int selectionStart, int selectionEnd, int lineStart, int lineCount) {
+    HC_OBSERVE(hookedQSGInlineAddTextLayout);
+    if (!g_legacyQuickLayout) return;
+    auto display = makeQuickSceneGraphDisplayLayout(layout, selectionStart, selectionEnd, lineStart, lineCount);
+    g_legacyQuickLayout(node, position, display ? display.get() : layout, color, style,
+        styleColor, anchorColor, selectionColor, selectedTextColor,
+        selectionStart, selectionEnd, lineStart, lineCount);
 }
 
 std::unique_ptr<QTextDocument>
@@ -3127,14 +3209,8 @@ makeQuickDisplayDocument(const QTextDocument *source, const QString &text) {
     return result;
 }
 
-void __fastcall hookedQSGInlineAddTextDocument(void *node, QPointF position,
-                                               QTextDocument *document,
-                                               int selectionStart,
-                                               int selectionCount) {
-    HC_OBSERVE(hookedQSGInlineAddTextDocument);
-    if (!g_qsgInlineAddTextDocument)
-        return;
-
+std::unique_ptr<QTextDocument> makeQuickSceneGraphDisplayDocument(QTextDocument *document,
+    int selectionStart, int selectionCount) {
     const bool selected = selectionStart != -1 || selectionCount != -1;
     if (document && !selected) {
         const QString source = document->toPlainText();
@@ -3142,19 +3218,36 @@ void __fastcall hookedQSGInlineAddTextDocument(void *node, QPointF position,
         if (!translated.isEmpty()) {
             auto display = makeQuickDisplayDocument(document, translated);
             if (display) {
-                g_qsgInlineAddTextDocument(node, position, display.get(),
-                                           selectionStart, selectionCount);
-                return;
+                return display;
             }
         }
     }
 
-    g_qsgInlineAddTextDocument(node, position, document, selectionStart,
-                               selectionCount);
+    return {};
+}
+
+void __fastcall hookedQSGInlineAddTextDocument(void *node, QPointF position,
+    QTextDocument *document, int selectionStart, int selectionCount) {
+    HC_OBSERVE(hookedQSGInlineAddTextDocument);
+    if (!g_qsgInlineAddTextDocument) return;
+    auto display = makeQuickSceneGraphDisplayDocument(document, selectionStart, selectionCount);
+    g_qsgInlineAddTextDocument(node, position, display ? display.get() : document,
+                              selectionStart, selectionCount);
+}
+
+void hookedLegacyQuickDocument(void *node, const QPointF &position, QTextDocument *document,
+    const QColor &color, int style, const QColor &styleColor, const QColor &anchorColor,
+    const QColor &selectionColor, const QColor &selectedTextColor, int selectionStart, int selectionEnd) {
+    HC_OBSERVE(hookedQSGInlineAddTextDocument);
+    if (!g_legacyQuickDocument) return;
+    auto display = makeQuickSceneGraphDisplayDocument(document, selectionStart, selectionEnd);
+    g_legacyQuickDocument(node, position, display ? display.get() : document, color, style,
+        styleColor, anchorColor, selectionColor, selectedTextColor, selectionStart, selectionEnd);
 }
 
 bool installQtQuickTextLayoutHook() {
-    if (g_qsgInlineAddTextLayout && g_qsgInlineAddTextDocument)
+    if ((g_qsgInlineAddTextLayout || g_legacyQuickLayout) &&
+        (g_qsgInlineAddTextDocument || g_legacyQuickDocument))
         return true;
     HMODULE quick = GetModuleHandleW(L"Qt6Quick.dll");
     if (!quick)
@@ -3165,20 +3258,28 @@ bool installQtQuickTextLayoutHook() {
     constexpr const char *documentSymbol =
         "?doAddTextDocument@QSGInternalTextNode@@MEAAXVQPointF@@"
         "PEAVQTextDocument@@HH@Z";
-    bool layoutInstalled = g_qsgInlineAddTextLayout != nullptr;
+    bool layoutInstalled = g_qsgInlineAddTextLayout || g_legacyQuickLayout;
     if (!layoutInstalled) {
         g_qsgInlineAddTextLayout = reinterpret_cast<QSGInlineAddTextLayoutFn>(
             GetProcAddress(quick, layoutSymbol));
         layoutInstalled = attachInlineHook(g_qsgInlineAddTextLayout,
                                            hookedQSGInlineAddTextLayout);
+        if (!GetProcAddress(quick, layoutSymbol)) {
+            layoutInstalled = resolveAndAttachInlineHook(quick,
+                HoudiniChineseHooks::kLegacyQuickLayout, g_legacyQuickLayout, hookedLegacyQuickLayout);
+        }
     }
-    bool documentInstalled = g_qsgInlineAddTextDocument != nullptr;
+    bool documentInstalled = g_qsgInlineAddTextDocument || g_legacyQuickDocument;
     if (!documentInstalled) {
         g_qsgInlineAddTextDocument =
             reinterpret_cast<QSGInlineAddTextDocumentFn>(
                 GetProcAddress(quick, documentSymbol));
         documentInstalled = attachInlineHook(g_qsgInlineAddTextDocument,
                                              hookedQSGInlineAddTextDocument);
+        if (!GetProcAddress(quick, documentSymbol)) {
+            documentInstalled = resolveAndAttachInlineHook(quick,
+                HoudiniChineseHooks::kLegacyQuickDocument, g_legacyQuickDocument, hookedLegacyQuickDocument);
+        }
     }
     return layoutInstalled && documentInstalled;
 }
@@ -3540,7 +3641,7 @@ bool installRETextHooks() {
     const bool rangeInstalled = resolveAndAttachImportedHook(
         re, "?putString@RE_RenderUI@@QEAAXPEBD0@Z",
         g_reRenderPutRange, hookedRERenderPutRange);
-    const bool refWidthInstalled = resolveAndAttachImportedHook(
+    const bool refWidthInstalled = !hasMatchingHdkObjects() || resolveAndAttachImportedHook(
         re, "?getStringWidth@RE_Font@@QEAAMAEBVUT_StringRef@@"
             "PEBVtransform@UT_Unicode@@@Z",
         g_reFontStringRefWidth, hookedREFontStringRefWidth);
@@ -4448,8 +4549,9 @@ class RefreshEventFilter final : public QObject {
             g_swallowedShortcutKeys.clear();
         const bool shortcutInputBlocked =
             g_hotkeyDialogOpen || QApplication::activeModalWidget();
-        const auto language = languageShortcut_.handle(
-            event, g_toggleShortcut, shortcutInputBlocked);
+        const auto language = g_toggleShortcut
+            ? languageShortcut_.handle(event, *g_toggleShortcut, shortcutInputBlocked)
+            : HoudiniChineseShortcut::Result{};
         if (language.activate)
             toggleLanguage();
         if (language.consumed)
@@ -4560,8 +4662,8 @@ void invalidateNativeLayoutSizes() {
 
 // Native shelf/pane tabs retain UI_Feel layout sizes across redraws. Request
 // layout through the host's window manager, without resizing desktop windows
-// or traversing private object memory. The engine loader gates this ABI to the
-// matching Houdini build; older/missing exports leave the redraw fallback intact.
+// or traversing private object memory. Resolve the exact exported signature;
+// older/missing exports leave the redraw fallback intact.
 void relayoutAllHoudiniWindows() {
     if (!QCoreApplication::instance() ||
         QThread::currentThread() != QCoreApplication::instance()->thread())
@@ -5041,8 +5143,8 @@ bool g_quickTextRefreshScheduled = false;
 void scheduleExistingQtQuickTextRefresh() {
     if (g_quickTextRefreshScheduled || !g_quickFontMetricHooksInstalled ||
         !g_quickLayoutInputHooksInstalled ||
-        !g_quickImplicitSizeHooksInstalled || !g_qsgInlineAddTextLayout ||
-        !g_qsgInlineAddTextDocument) {
+        !g_quickImplicitSizeHooksInstalled || (!g_qsgInlineAddTextLayout && !g_legacyQuickLayout) ||
+        (!g_qsgInlineAddTextDocument && !g_legacyQuickDocument)) {
         return;
     }
     auto *app = QGuiApplication::instance();
@@ -5753,24 +5855,8 @@ void installRefreshFilter() {
 }
 
 // Dictionary discovery beside the plug-in DLL.
-std::wstring modulePathW(HMODULE module) {
-    std::vector<wchar_t> buf(1024);
-    while (buf.size() <= 32768) {
-        DWORD n = GetModuleFileNameW(module, buf.data(),
-                                     static_cast<DWORD>(buf.size()));
-        if (!n)
-            return L"";
-        if (n < buf.size())
-            return std::wstring(buf.data(), n);
-        if (buf.size() == 32768)
-            break;
-        buf.resize(buf.size() * 2);
-    }
-    return L"";
-}
-
 std::wstring pluginFolder() {
-    const std::wstring path = modulePathW(g_moduleHandle);
+    const std::wstring path = HoudiniChineseHost::modulePath(g_moduleHandle);
     if (path.empty()) return {};
     const auto bin = path.substr(0, path.find_last_of(L"\\/"));
     return bin.substr(0, bin.find_last_of(L"\\/"));
@@ -5858,7 +5944,11 @@ std::size_t g_installerExceptionCount = 0;
 void refreshHookTargets() {
     for (const auto &spec : HoudiniChineseHooks::kHookSpecs) {
         HMODULE module = GetModuleHandleW(spec.module);
-        const auto target = module ? GetProcAddress(module, spec.symbol) : nullptr;
+        auto target = module ? GetProcAddress(module, spec.symbol) : nullptr;
+        if (module && !target) {
+            if (const char *alias = HoudiniChineseHooks::fallbackSymbol(spec.id))
+                target = GetProcAddress(module, alias);
+        }
         g_hookRegistry.resolve(spec.id, reinterpret_cast<std::uintptr_t>(module),
                                 reinterpret_cast<std::uintptr_t>(target));
     }
@@ -6013,10 +6103,9 @@ void runOnGuiThread(QApplication *app) {
 }
 
 DWORD workerMain() {
-    // A plug-in linked to one HDK must never patch a process with a different
-    // ABI. This checks the HDK API identifier and the full Qt version. The HDK
-    // identifier can span several daily builds; private interfaces still need
-    // per-build validation even when this public ABI check succeeds.
+    // Public Qt ABI admits compatible newer runtimes. Each opaque native
+    // adapter resolves its complete signature; HDK object adapters retain an
+    // independent exact HDK check and libUT is delay-loaded only for them.
     if (!isCompatibleRuntime())
         return 1;
     // Hooks remain installed for the process lifetime. Pin this DLL so a host
@@ -6113,7 +6202,22 @@ HoudiniChineseRequestHookReport(const wchar_t *path) noexcept {
                 report["qt_inline_enabled"] = qtInlineEnabled();
                 report["input_protection_policy"] = "owner-first-v1";
                 report["build_hdk_api"] = static_cast<qint64>(HDK_API_VERSION);
-                report["runtime_hdk_api"] = static_cast<qint64>(UTgetHDKAPIVersion());
+                report["runtime_hdk_api"] = static_cast<qint64>(runtimeHdkApi());
+                report["compatibility_policy"] = "adaptive-symbols-v2";
+                report["hdk_object_adapters_enabled"] = hasMatchingHdkObjects();
+                QJsonObject quickVariants;
+                quickVariants["layout"] = g_legacyQuickLayout ? "qt65-text-node" :
+                    g_qsgInlineAddTextLayout ? "scene-graph-internal" : "unavailable";
+                quickVariants["document"] = g_legacyQuickDocument ? "qt65-text-node" :
+                    g_qsgInlineAddTextDocument ? "scene-graph-internal" : "unavailable";
+                report["quick_text_abi_variants"] = quickVariants;
+                QJsonArray hdkUnavailable;
+                if (!hasMatchingHdkObjects()) {
+                    hdkUnavailable.append("UI_HelpFeel::getHelpText");
+                    hdkUnavailable.append("RE_Font::getStringWidth(UT_StringRef)");
+                    hdkUnavailable.append("UI_StringChooserQuery::getEntry capture");
+                }
+                report["hdk_object_adapters_unavailable"] = hdkUnavailable;
                 report["dictionary_ready"] = g_dictionaryReady.load(std::memory_order_acquire);
                 report["translation_enabled"] = g_enabled.load(std::memory_order_acquire);
                 report["native_menu_layout"] = menuLayoutReport();
@@ -6142,7 +6246,7 @@ HoudiniChineseRequestHookReport(const wchar_t *path) noexcept {
 extern "C" __declspec(dllexport) BOOL WINAPI
 HoudiniChineseStartEngine() noexcept {
     static std::atomic<bool> started{false};
-    if (!isSupportedGuiHost() || !isCompatibleRuntime()) return FALSE;
+    if (!isCompatibleRuntime()) return FALSE;
     bool expected = false;
     if (!started.compare_exchange_strong(expected, true)) return TRUE;
     if (worker(nullptr) == 0) return TRUE;

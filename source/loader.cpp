@@ -3,11 +3,12 @@
 #include <atomic>
 #include <cstring>
 #include <string>
-#include <vector>
-#include "hooks/engine_compatibility.h"
+#include "hooks/host_runtime.h"
 
 namespace {
 using namespace HoudiniChineseEngine;
+using HoudiniChineseHost::modulePath;
+using HoudiniChineseHost::fileVersion;
 HMODULE g_loader = nullptr;
 std::atomic<HMODULE> g_engine{nullptr};
 SRWLOCK g_statusLock = SRWLOCK_INIT;
@@ -32,31 +33,6 @@ template <typename Function> Function entry(HMODULE module, const char *name) no
     static_assert(sizeof(result) == sizeof(address));
     std::memcpy(&result, &address, sizeof(result));
     return result;
-}
-
-std::wstring modulePath(HMODULE module) {
-    std::wstring path(32768, L'\0');
-    const DWORD count = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
-    if (!count || count >= path.size()) return {};
-    path.resize(count);
-    return path;
-}
-
-bool fileVersion(const std::wstring &path, DWORD (&parts)[4]) {
-    DWORD ignored = 0;
-    const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &ignored);
-    if (!size || size > 1024 * 1024) return false;
-    std::vector<BYTE> bytes(size);
-    if (!GetFileVersionInfoW(path.c_str(), 0, size, bytes.data())) return false;
-    VS_FIXEDFILEINFO *info = nullptr;
-    UINT length = 0;
-    if (!VerQueryValueW(bytes.data(), L"\\", reinterpret_cast<void **>(&info), &length) ||
-        length < sizeof(*info) || !info || info->dwSignature != 0xfeef04bd) return false;
-    parts[0] = HIWORD(info->dwFileVersionMS);
-    parts[1] = LOWORD(info->dwFileVersionMS);
-    parts[2] = HIWORD(info->dwFileVersionLS);
-    parts[3] = LOWORD(info->dwFileVersionLS);
-    return true;
 }
 
 // Read an embedded resource as data: this cannot execute an engine or load Qt.
@@ -100,11 +76,7 @@ HMODULE loadEngine(const std::wstring &path, const Identity &host) {
 
 DWORD runLoader() {
     const std::wstring hostPath = modulePath(nullptr);
-    const auto separator = hostPath.find_last_of(L"\\/");
-    const std::wstring name = hostPath.substr(separator == std::wstring::npos ? 0 : separator + 1);
-    if (_wcsicmp(name.c_str(), L"houdini.exe") &&
-        _wcsicmp(name.c_str(), L"houdinifx.exe") &&
-        _wcsicmp(name.c_str(), L"houdinicore.exe")) {
+    if (!HoudiniChineseHost::isGuiExecutable(hostPath)) {
         publish(Status::UnsupportedHost);
         return 0;
     }
@@ -134,21 +106,13 @@ DWORD runLoader() {
         return 1;
     }
     const auto getHdk = entry<unsigned (__cdecl *)()>(ut.handle, "?UTgetHDKAPIVersion@@YAIXZ");
-    if (!getHdk) {
-        publish(Status::MissingHdkApi);
-        return 1;
-    }
     Identity host;
-    host.hdk = getHdk();
+    host.hdk = getHdk ? getHdk() : 0;
     DWORD version[4] = {};
-    if (!fileVersion(hostPath, version)) {
+    if (!HoudiniChineseHost::readHoudiniVersion(hostPath, host)) {
         publish(Status::UnsupportedHost, GetLastError());
         return 1;
     }
-    host.houdiniMajor = version[0]; host.houdiniMinor = version[1];
-    // SideFX's Windows version resource is major, minor, stub, build, unlike
-    // SYS_VERSION_FULL's major.minor.build notation (22,0,0,368 => 22.0.368).
-    host.houdiniBuild = version[3]; host.houdiniPatch = version[2];
     if (!fileVersion(modulePath(core.handle), version) || version[0] != qtMajor) {
         publish(Status::MixedQtRuntime);
         return 1;
@@ -161,19 +125,13 @@ DWORD runLoader() {
         publish(Status::MixedQtRuntime, ERROR_REVISION_MISMATCH, &host);
         return 1;
     }
-    const std::wstring hostBin = hostPath.substr(0, separator + 1);
-    // Check every static Qt dependency before loading the engine. Late Qt Quick
-    // libraries are inspected on disk in the host bin directory, not guessed.
-    for (const wchar_t *part : {L"Core", L"Gui", L"Widgets", L"Qml", L"Quick"}) {
-        const std::wstring dll = L"Qt" + std::to_wstring(qtMajor) + part + L".dll";
-        Module module;
-        GetModuleHandleExW(0, dll.c_str(), &module.handle);
-        const std::wstring path = module.handle ? modulePath(module.handle) : hostBin + dll;
-        if (_wcsicmp(path.c_str(), (hostBin + dll).c_str()) || !fileVersion(path, version) ||
-            version[0] != host.qtMajor || version[1] != host.qtMinor || version[2] != host.qtPatch) {
-            publish(Status::MixedQtRuntime, ERROR_REVISION_MISMATCH, &host);
-            return 1;
-        }
+    if (qtMajor != 6) {
+        publish(Status::IdentityMismatch, ERROR_REVISION_MISMATCH, &host);
+        return 1;
+    }
+    if (!HoudiniChineseHost::hasConsistentQtComponents(hostPath, host)) {
+        publish(Status::MixedQtRuntime, ERROR_REVISION_MISMATCH, &host);
+        return 1;
     }
     publish(Status::Starting, 0, &host);
     // Refuse duplicate installations in the same process, including copies of

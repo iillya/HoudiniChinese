@@ -19,6 +19,31 @@ inline bool executable(const void *address) {
 
 namespace detail {
 
+inline int memoryFaultFilter(DWORD code) noexcept {
+    return code == EXCEPTION_ACCESS_VIOLATION || code == EXCEPTION_IN_PAGE_ERROR
+        ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH;
+}
+
+inline bool readEntry(void *const *slot, void *&entry) noexcept {
+    __try {
+        entry = *slot;
+        return true;
+    } __except (memoryFaultFilter(GetExceptionCode())) {
+        return false;
+    }
+}
+
+inline bool exchangeEntry(void **slot, void *replacement, void *target,
+                           void *&observed) noexcept {
+    __try {
+        observed = InterlockedCompareExchangePointer(
+            reinterpret_cast<PVOID volatile *>(slot), replacement, target);
+        return true;
+    } __except (memoryFaultFilter(GetExceptionCode())) {
+        return false;
+    }
+}
+
 struct PageProtection final {
     static BOOL change(void *address, SIZE_T size, DWORD protection,
                        DWORD *previous) noexcept {
@@ -43,11 +68,16 @@ bool patchVtableWithProtection(void **table, Function target, Function replaceme
     if (VirtualQuery(table, &info, sizeof(info)) != sizeof(info) ||
         info.State != MEM_COMMIT || (info.Protect & (PAGE_GUARD | PAGE_NOACCESS)))
         return false;
+    const DWORD access = info.Protect & 0xff;
+    if (access != PAGE_READONLY && access != PAGE_READWRITE && access != PAGE_WRITECOPY &&
+        access != PAGE_EXECUTE_READ && access != PAGE_EXECUTE_READWRITE &&
+        access != PAGE_EXECUTE_WRITECOPY) return false;
     const auto end = reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize;
     const auto begin = reinterpret_cast<std::uintptr_t>(table);
     const auto count = (std::min)((end - begin) / sizeof(void *), std::size_t{256});
     for (std::size_t index = 0; index < count; ++index) {
-        void *entry = table[index];
+        void *entry = nullptr;
+        if (!readEntry(&table[index], entry)) return false;
         if (entry == reinterpret_cast<void *>(replacement))
             return original == target;
         if (!executable(entry))
@@ -59,20 +89,20 @@ bool patchVtableWithProtection(void **table, Function target, Function replaceme
             return false;
         // Publish the callable original before another thread can see the hook.
         original = target;
-        void *observed = InterlockedCompareExchangePointer(
-            reinterpret_cast<PVOID volatile *>(&table[index]),
-            reinterpret_cast<void *>(replacement), reinterpret_cast<void *>(target));
+        void *observed = nullptr;
+        const bool exchanged = exchangeEntry(&table[index], reinterpret_cast<void *>(replacement),
+                                              reinterpret_cast<void *>(target), observed);
         DWORD ignored = 0;
         if (!Protection::change(&table[index], sizeof(void *), protection, &ignored)) {
             const DWORD error = GetLastError();
             if (restoreError)
                 *restoreError = error ? error : ERROR_GEN_FAILURE;
         }
-        if (observed == reinterpret_cast<void *>(target)) {
+        if (exchanged && observed == reinterpret_cast<void *>(target)) {
             ++patchedSlots;
             return true;
         }
-        if (observed == reinterpret_cast<void *>(replacement))
+        if (exchanged && observed == reinterpret_cast<void *>(replacement))
             return true;
         original = nullptr;
         return false;
