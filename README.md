@@ -1,6 +1,8 @@
 # HoudiniChinese
 
-当前源码为 **v1.0.1 审核版**，面向 Windows x64 的 Houdini Qt 6 构建。
+[下载正式版 v1.0.1](https://github.com/iillya/HoudiniChinese/releases/tag/v1.0.1)
+
+当前正式版为 **v1.0.1**，面向 Windows x64 的 Houdini Qt 6 构建。
 默认以 Qt 6.5.3 为公共 ABI 基线，按运行时能力选择适配，不再锁定单个 Houdini 构建号。
 GitHub 上已发布的 v1.0.0 仍可用于回退；本地 `dist` 只保留最新正式安装包。Qt 5 引擎尚未发布。
 
